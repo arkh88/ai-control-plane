@@ -1,22 +1,9 @@
 **Current checkpoint:** P1 (Day 31) complete; P2 (Day 32) next — see [`production-30-day-plan.md`](production-30-day-plan.md).
 
 | Metric | Value |
-| --- | --- |
-| Development sessions completed | 30 / 60 |
-| Remaining sessions | 30 |
-| Standard Python tests | 144 passing |
-| PostgreSQL integration tests | 10 passing |
-| Rego tests | 12 passing |
-| Alembic revision | 0004_governance_decisions |
-| Active runtime evidence backend | Native async PostgreSQL |
-| Historical SQLite evidence | Preserved and backed up |
-| Allow request | HTTP 200; committed PostgreSQL evidence |
-| Denied request | HTTP 403; committed PostgreSQL evidence |
-| PostgreSQL outage | HTTP 503; zero provider calls |
-| PostgreSQL recovery | HTTP 200; evidence committed |
-| Automatic SQLite fallback | Disabled |
-| Architecture decisions | ADR-009 and ADR-010 |
-| Next session | P1 (Day 31): repository safeguards and dependency cleanup — classification deferred to v0.2 (ADR-011) |
+In the metrics table, set sessions completed to 31 / 60, remaining to 29, and Next session to P2 (Day 32): Compose migration service and historical SQLite archive.
+In the P1 handoff, replace 2026-12-[DD] with 2026-12-24 and [green on PR #1] with green (PR #1); follow-up PR fixes unsaved files.
+Optional: restore the deleted Day 22 handoff. Copy it from the old version with git show 7f734ae:docs/progress.md and paste it back above the P1 block.
 ## Completed milestones
 
 | Actual days | Work delivered | Verification reported |
