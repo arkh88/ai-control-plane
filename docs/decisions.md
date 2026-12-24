@@ -1,7 +1,7 @@
 # Architecture Decision Log — AI Governance & Security Control Plane
 
-**Last updated:** 2026-11-06  
-**Project status:** Day 30 complete; production plan session P1 (Day 31) next.  
+**Last updated:** 2026-12-24  
+**Project status:** P2 (Day 32) complete; P3 (Day 33) next.  
 **Purpose:** Preserve *why* the architecture and roadmap changed so future conversations can start from repository facts rather than reconstructing historical chat context.
 
 ## Conventions
@@ -25,9 +25,10 @@
 | ADR-007 | Restore missing original roadmap scope and target 60 sessions, not 63 | **Proposed working revision** | Review revised Days 23–60 and record approval |
 | ADR-008 | Use repository documentation and short weekly handoffs as project memory | **Proposed working method** | Connect GitHub and verify actual repository state |
 | ADR-009 | Use native async SQLAlchemy/Psycopg for runtime PostgreSQL evidence | Approved — implementation in Day 29 | Controlled cutover and load testing |
-| ADR-010 | Use PostgreSQL as the authoritative store for new runtime evidence | Implemented after Day 30 verification | Preserve historical SQLite; review any future migration separately |
+| ADR-010 | Use PostgreSQL as the authoritative store for new runtime evidence | Implemented after Day 30 verification | Retention of development data superseded by ADR-012 |
 | ADR-011 | Re-scope sessions 31–60 to a production-ready single-organization MVP | Approved — active plan | Follow [`production-30-day-plan.md`](production-30-day-plan.md); classification deferred to v0.2 |
 | ADR-012 | One-shot migration service; PostgreSQL is the sole evidence store; development data discarded | Implemented (P2) | Compose smoke test in CI (P3) |
+
 ---
 
 ## ADR-001 — Python-first, containerized development MVP
@@ -157,7 +158,6 @@
 | Target | Decision needed | Security or delivery concern |
 | --- | --- | --- |
 | Day 23 | SQLAlchemy sync vs async engine, connection lifecycle, and test database strategy | Avoid tying existing inference path to an unready DB |
-| Day 24 | Migration ownership and safety policy | Ensure repeatable startup without implicit destructive upgrades |
 | Day 25 | Credential hashing, credential identifiers, rotation and revocation design | Never store plaintext keys; avoid auth identity spoofing |
 | Day 29 | Evidence migration/cutover approach and historic SQLite record retention | Preserve commit-before-inference and prevent evidence loss |
 | Day 30 | Trusted source of data classification and downgrade handling | No untrusted request field may lower classification |
@@ -325,6 +325,9 @@ real applications or users. It was **intentionally discarded** on 2026-12-24 and
 database was recreated from migrations. This supersedes ADR-010's retention clause
 for development data. Retention requirements for production evidence will be
 defined with the backup and retention policy (P25).
+
+A pre-disposal integrity record (row count, time range and SHA-256 of the SQLite file)
+is kept in [`evidence-archive.md`](evidence-archive.md); the file itself no longer exists.
 
 ### Security behavior
 
