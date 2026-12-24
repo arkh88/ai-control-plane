@@ -2,21 +2,22 @@
 
 | Metric | Value |
 | --- | --- |
-| Development sessions completed | 31 / 60 |
-| Remaining sessions | 29 |
+| Development sessions completed | 32 / 60 |
+| Remaining sessions | 28 |
 | Standard Python tests | 144 passing |
 | PostgreSQL integration tests | 10 passing |
 | Rego tests | 12 passing |
 | Alembic revision | 0004_governance_decisions |
-| Active runtime evidence backend | Native async PostgreSQL |
-| Historical SQLite evidence | Preserved and backed up |
+| Active runtime evidence backend | PostgreSQL only (fresh database, migrated by Compose) |
+| Historical SQLite evidence | Discarded — development data only (ADR-012) |
 | Allow request | HTTP 200; committed PostgreSQL evidence |
 | Denied request | HTTP 403; committed PostgreSQL evidence |
 | PostgreSQL outage | HTTP 503; zero provider calls |
 | PostgreSQL recovery | HTTP 200; evidence committed |
-| Automatic SQLite fallback | Disabled |
-| Architecture decisions | ADR-009, ADR-010 and ADR-011 |
-| Next session | P2 (Day 32): Compose migration service and historical SQLite archive |
+| Automatic SQLite fallback | Disabled; SQLite mount removed from Compose |
+| Architecture decisions | ADR-009 to ADR-012 |
+| Fresh `docker compose up` | migrate exits 0; allow 200, deny 403, unknown model 404, bad key 401 |
+| Next session | P3 (Day 33): Compose smoke test in CI |
 
 ## Completed milestones
 
@@ -32,6 +33,12 @@
 | 20 | SQLite governance evidence; commit-before-inference; persist deny/error decisions; fail-closed storage errors | **84 Python + 10 Rego**; persistence across Docker recreation |
 | 21 | Full-path fail-closed acceptance tests for auth, OPA, routing, evidence, and provider errors | **94 Python + 10 Rego**; live OPA outage and evidence verification |
 | 22 | `model-access/v1` OPA response; internal control catalog/mappings; SQLite migration adding policy version and control IDs | **102 Python + 12 Rego**; live OPA reload/version verified; CI green |
+| 23–24 | PostgreSQL and SQLAlchemy connectivity; Alembic baseline migration | Connection and migration tests |
+| 25–26 | `applications`, `api_credentials`, `models` tables; migration review; PostgreSQL CI job | Fresh, repeated and downgrade/re-upgrade migration tests |
+| 27–28 | Controls, policy versions and control mappings; `decisions` table and transactional repository | Duplicate protection, readback and failure handling tests |
+| 29–30 | Native async PostgreSQL evidence; cutover from SQLite (ADR-009, ADR-010) | **144 Python + 10 PostgreSQL + 12 Rego**; outage and recovery verified |
+| 31 (P1) | Branch ruleset, CI triggers, runtime/dev dependency split, pip-audit, Dependabot, LICENSE, SECURITY.md | CI green (PRs #1, #5) |
+| 32 (P2) | One-shot `migrate` service; PostgreSQL-only evidence; development data discarded (ADR-012) | Fresh stack: 200 / 403 / 404 / 401; fail-closed on migration error (PRs #7, #8) |
 
 ## Confirmed functional design from reported work
 
@@ -113,6 +120,48 @@ Deviation from roadmap (if any):
 Next task:
 ```
 
+### Day 22 handoff (completed, developer-reported)
+
+```text
+Date: 2026-10-29
+Day: 22
+Goal: Report OPA policy versions and link authorization evidence to internal controls.
+Implemented: model-access/v1 response metadata, Python validation, internal control mappings,
+             SQLite evidence migration preserving historic rows.
+Files changed: app/main.py, app/policy_client.py, app/evidence.py,
+               app/governance_controls.py, policies/model_access.rego,
+               policy_tests/model_access_test.rego, tests/test_governance_mapping.py,
+               and governance documentation (as described in the implementation walkthrough).
+Tests passing: 102 Python / 12 Rego (user-reported).
+Docker checks: OPA version reporting, SQLite migration and persistence verified (user-reported).
+GitHub Actions status: green (user-reported).
+Known issues: policy version is a reported label, not verified source provenance;
+              PostgreSQL/Alembic and classification rules still outstanding.
+Roadmap deviation: original Day 22 PostgreSQL/SQLAlchemy task deferred to revised Day 23.
+Next task: Day 23 PostgreSQL/SQLAlchemy foundation, retaining SQLite inference path.
+```
+
+### Day 31 / P1 handoff
+
+```text
+Date: 2026-12-24
+Day: 31 (P1)
+Goal: Repository safeguards and dependency hygiene.
+Implemented: main ruleset (PR required, CI checks required, no force-push/deletion);
+             CI triggers limited to PRs and main; runtime/dev requirements split;
+             removed unused httpx2, httpcore2, opentelemetry-api, truststore, python-dotenv;
+             pip-audit in CI; Dependabot (pip, actions, docker); Apache-2.0 LICENSE;
+             SECURITY.md with private vulnerability reporting.
+Files changed: .github/workflows/ci.yml, .github/dependabot.yml, requirements.txt,
+               requirements-dev.txt, LICENSE, SECURITY.md, README.md, docs/progress.md
+Tests passing: 144 passed, 1 skipped (fresh venv); Rego tests via CI.
+Docker checks: gateway image builds; no pytest/ruff in image; app imports in image.
+GitHub Actions status: green (PR #1, follow-up PR #5)
+Known issues: docker compose chat requests still 503 (no migration step) — P2.
+Deviation from roadmap: none.
+Next task: P2 — migrate service in Compose; archive historical SQLite evidence per ADR-010.
+```
+
 ### Day 32 / P2 handoff
 
 ```text
@@ -124,13 +173,17 @@ Implemented: one-shot migrate service (alembic upgrade head) gating gateway star
              development SQLite and PostgreSQL data intentionally discarded (ADR-012);
              .gitignore and progress table fixes from P1.
 Files changed: .gitignore, Dockerfile, compose.yaml, docs/decisions.md, docs/progress.md
-Tests passing: [N] passed, [N] skipped; Rego via CI.
+               (compose.yaml landed in follow-up PR #8; #7 missed it)
+Tests passing: 144 passed, 1 skipped; 10 PostgreSQL integration; Rego 12/12 (CI on main).
 Docker checks: fresh database — migrate exit 0; allow 200, deny 403, bad key 401;
-               2 decision rows, persisted across restart; migrate re-run no-op;
+               unknown model 404; decision rows persisted across restart; migrate re-run no-op;
                wrong DB password — migrate exit 1, gateway not started.
-GitHub Actions status: [green on PR #N]
+GitHub Actions status: green (PR #7, PR #8, main after merge)
+Dependencies: Dependabot #6 merged — 21 minor/patch bumps incl. SQLAlchemy 2.1.10,
+              FastAPI 0.168.3, httpx 0.29.0, uvicorn 0.58.0; CI and pip-audit green.
 Known issues: Compose stack not yet tested in CI (P3); OPA readiness not checked (P4);
-              legacy SQLite code still present until P5.
+              legacy SQLite code still present until P5; Starlette warns that its
+              TestClient should use httpx2 (review in P5).
 Deviation from roadmap: ADR-010 retention clause superseded for development data.
 Next task: P3 — CI job that starts the Compose stack and asserts allow/deny/evidence.
 ```
