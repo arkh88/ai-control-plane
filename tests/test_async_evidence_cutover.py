@@ -258,29 +258,20 @@ def test_unavailable_route_is_recorded(async_lab):
     assert async_lab["saved"][0].reason == "ROUTE_UNAVAILABLE"
 
 
-@pytest.mark.parametrize(
-    "backend",
-    [None, "invalid-backend"],
-)
-def test_missing_or_invalid_backend_fails_closed(monkeypatch, backend):
-    # Exercise the actual backend selector rather
-    # than the test fixture's overridden dependency.
+def test_missing_database_engine_fails_closed(monkeypatch):
+    # Exercise the real evidence dependency rather than the
+    # in-memory store from conftest.
     monkeypatch.delitem(
         app.dependency_overrides,
         get_evidence_store,
         raising=False,
     )
-
-    if backend is None:
-        monkeypatch.delenv(
-            "AICP_EVIDENCE_BACKEND",
-            raising=False,
-        )
-    else:
-        monkeypatch.setenv(
-            "AICP_EVIDENCE_BACKEND",
-            backend,
-        )
+    monkeypatch.setattr(
+        app.state,
+        "governance_async_engine",
+        None,
+        raising=False,
+    )
 
     response = client.post(
         "/v1/chat/completions",

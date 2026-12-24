@@ -16,7 +16,6 @@ from sqlalchemy import delete, func, insert, inspect, select, text
 
 from alembic import command
 from app.async_decision_repository import AsyncDecisionRepository
-from app.decision_repository import PostgresDecisionRepository
 from app.evidence import EvidenceRecord, get_evidence_store
 from app.governance_db import (
     create_async_governance_engine,
@@ -225,12 +224,8 @@ def test_postgres_policy_control_mapping_round_trip(
             transaction.rollback()
 
 
-def test_postgres_decision_commit_and_readback(
-    postgres_engine,
-):
-    """Test 6: a decision is committed and visible in PostgreSQL."""
-
-    repository = PostgresDecisionRepository(postgres_engine)
+def test_postgres_denial_commit_and_readback(postgres_engine):
+    """Test 6: a denial is committed and visible from a new connection."""
 
     record = EvidenceRecord(
         request_id=str(uuid4()),
@@ -241,19 +236,26 @@ def test_postgres_decision_commit_and_readback(
         policy_version="model-access/v1",
     )
 
+    async def scenario():
+        engine = create_async_governance_engine(database_url_from_env())
+        repository = AsyncDecisionRepository(engine)
+
+        try:
+            await repository.write(record)
+
+            # This lookup opens a separate database connection.
+            saved = await repository.get_by_request_id(record.request_id)
+
+            assert saved is not None
+            assert saved.evidence_id == record.evidence_id
+            assert saved.outcome == "deny"
+            assert saved.reason == "MODEL_NOT_REGISTERED"
+            assert "AICP-RT-001" in saved.control_ids
+        finally:
+            await engine.dispose()
+
     try:
-        repository.write(record)
-
-        # This lookup opens a separate database connection.
-        saved = repository.get_by_request_id(record.request_id)
-
-        assert saved is not None
-        assert saved.evidence_id == record.evidence_id
-        assert saved.request_id == record.request_id
-        assert saved.outcome == "deny"
-        assert saved.reason == "MODEL_NOT_REGISTERED"
-        assert "AICP-RT-001" in saved.control_ids
-
+        asyncio.run(scenario())
     finally:
         # The dedicated CI database retains no test decision.
         with postgres_engine.begin() as connection:

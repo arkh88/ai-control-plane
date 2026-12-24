@@ -1,15 +1,12 @@
 """Governance evidence persistence and enforcement tests."""
 
 import json
-import sqlite3
-from contextlib import closing
 from uuid import UUID
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.evidence import EvidenceStore, get_evidence_store
 from app.main import app
 from app.policy_client import get_policy_client
 from app.provider_client import get_provider_client
@@ -25,19 +22,8 @@ def payload(model="local-small", content="Hello"):
     }
 
 
-def read_evidence(path):
-    """Read committed evidence through a new DB connection."""
-    with closing(sqlite3.connect(path)) as connection:
-        connection.row_factory = sqlite3.Row
-        rows = connection.execute(
-            "SELECT * FROM policy_evidence ORDER BY rowid"
-        ).fetchall()
-        return [dict(row) for row in rows]
-
-
 @pytest.fixture
-def evidence_lab(tmp_path, monkeypatch):
-    db_path = tmp_path / "evidence.sqlite3"
+def evidence_lab(evidence, monkeypatch):
     provider_calls = []
     events = []
 
@@ -60,9 +46,8 @@ def evidence_lab(tmp_path, monkeypatch):
         )
 
     def provider_handler(request):
-        # Verify evidence is already committed and readable
-        # from a separate SQLite connection.
-        assert len(read_evidence(db_path)) >= 1
+        # Evidence must already be committed when the provider is called.
+        assert len(evidence.rows) >= 1
 
         events.append("provider")
         provider_calls.append(request)
@@ -118,14 +103,8 @@ def evidence_lab(tmp_path, monkeypatch):
         override_provider_client,
     )
 
-    monkeypatch.setitem(
-        app.dependency_overrides,
-        get_evidence_store,
-        lambda: EvidenceStore(str(db_path)),
-    )
-
     return {
-        "path": db_path,
+        "evidence": evidence,
         "calls": provider_calls,
         "events": events,
         "state": state,
@@ -145,7 +124,7 @@ def test_allow_committed_before_provider(evidence_lab):
     assert lab["events"] == ["opa", "provider"]
     assert len(lab["calls"]) == 1
 
-    rows = read_evidence(lab["path"])
+    rows = lab["evidence"].rows
     assert len(rows) == 1
 
     record = rows[0]
@@ -182,7 +161,7 @@ def test_deny_is_persisted_without_inference(evidence_lab):
     assert lab["calls"] == []
     assert lab["events"] == ["opa"]
 
-    rows = read_evidence(lab["path"])
+    rows = lab["evidence"].rows
     assert len(rows) == 1
     assert rows[0]["outcome"] == "deny"
     assert rows[0]["reason"] == "MODEL_NOT_ALLOWED"
@@ -210,7 +189,7 @@ def test_unknown_model_evidence(evidence_lab):
     assert response.status_code == 404
     assert lab["calls"] == []
 
-    record = read_evidence(lab["path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "deny"
     assert record["reason"] == "MODEL_NOT_REGISTERED"
 
@@ -235,7 +214,7 @@ def test_opa_timeout_evidence(evidence_lab):
     assert response.status_code == 503
     assert lab["calls"] == []
 
-    record = read_evidence(lab["path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "error"
     assert record["reason"] == "POLICY_EVALUATION_ERROR"
 
@@ -254,7 +233,7 @@ def test_invalid_opa_decision_evidence(evidence_lab):
     assert response.status_code == 503
     assert lab["calls"] == []
 
-    record = read_evidence(lab["path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "error"
 
 
@@ -270,23 +249,15 @@ def test_route_failure_is_persisted(evidence_lab):
     assert response.status_code == 503
     assert lab["calls"] == []
 
-    record = read_evidence(lab["path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "error"
     assert record["reason"] == "ROUTE_UNAVAILABLE"
 
 
 # 7. Missing evidence storage prevents inference.
-def test_evidence_write_failure_blocks_inference(evidence_lab, tmp_path, monkeypatch):
+def test_evidence_write_failure_blocks_inference(evidence_lab):
     lab = evidence_lab
-
-    # The parent directory deliberately does not exist.
-    invalid_path = tmp_path / "missing-directory" / "evidence.db"
-
-    monkeypatch.setitem(
-        app.dependency_overrides,
-        get_evidence_store,
-        lambda: EvidenceStore(str(invalid_path)),
-    )
+    lab["evidence"].fail = True
 
     response = client.post(
         "/v1/chat/completions",
@@ -317,7 +288,7 @@ def test_persistence_ids_and_data_minimization(evidence_lab):
     assert all(r.status_code == 200 for r in responses)
     assert len(lab["calls"]) == 2
 
-    rows = read_evidence(lab["path"])
+    rows = lab["evidence"].rows
     assert len(rows) == 2
 
     response_ids = {response.headers["X-Request-ID"] for response in responses}
