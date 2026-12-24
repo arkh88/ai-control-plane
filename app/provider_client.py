@@ -1,24 +1,18 @@
-"""HTTP client dependency for model provider requests."""
-
-import os
-from collections.abc import AsyncIterator
+"""Shared HTTP client dependency for model provider requests."""
 
 import httpx
+from fastapi import HTTPException, Request
 
 
-async def get_provider_client() -> AsyncIterator[httpx.AsyncClient]:
-    """Create a configured HTTP client for the mock provider."""
+def get_provider_client(request: Request) -> httpx.AsyncClient:
+    """Return the shared provider client created at application startup."""
 
-    # Trusted deployment configuration, never request input.
-    base_url = os.environ.get(
-        "MOCK_PROVIDER_URL",
-        "http://mock-provider:8001",
-    )
+    client = getattr(request.app.state, "provider_client", None)
 
-    async with httpx.AsyncClient(
-        base_url=base_url,
-        timeout=5.0,
-        follow_redirects=False,
-        trust_env=False,
-    ) as client:
-        yield client
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Model provider unavailable.",
+        )
+
+    return client

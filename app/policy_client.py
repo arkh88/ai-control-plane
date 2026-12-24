@@ -1,10 +1,9 @@
 """Typed, fail-closed HTTP client for Open Policy Agent."""
 
-import os
-from collections.abc import AsyncIterator
 from typing import Literal
 
 import httpx
+from fastapi import HTTPException, Request
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -14,6 +13,7 @@ from pydantic import (
 )
 
 OPA_DECISION_PATH = "/v1/data/aicp/authz/decision"
+OPA_POLICY_VERSION_PATH = "/v1/data/aicp/authz/policy_version"
 
 DecisionReason = Literal[
     "ALLOW",
@@ -53,18 +53,18 @@ class OPAResponse(BaseModel):
     result: PolicyDecision
 
 
-async def get_policy_client() -> AsyncIterator[httpx.AsyncClient]:
-    """Create an HTTP client with a trusted OPA base URL."""
+def get_policy_client(request: Request) -> httpx.AsyncClient:
+    """Return the shared OPA client created at application startup."""
 
-    opa_url = os.getenv("OPA_URL", "http://opa:8181")
+    client = getattr(request.app.state, "policy_client", None)
 
-    async with httpx.AsyncClient(
-        base_url=opa_url,
-        timeout=httpx.Timeout(2.0),
-        follow_redirects=False,
-        trust_env=False,
-    ) as client:
-        yield client
+    if client is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Policy evaluation unavailable.",
+        )
+
+    return client
 
 
 async def evaluate_model_access(
