@@ -2,7 +2,9 @@ name: Python CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -34,8 +36,6 @@ jobs:
 
       - name: Run tests
         run: python -m pytest -v
-      
-        
       - name: Test OPA policies
         run: |
           docker run --rm \
@@ -43,7 +43,7 @@ jobs:
             -v "$PWD/policy_tests:/policy_tests:ro" \
             openpolicyagent/opa:1.21.4 \
             test --fail-on-empty -v /policies /policy_tests
-  
+
   postgres-schema:
     name: PostgreSQL migration verification
     runs-on: ubuntu-latest
