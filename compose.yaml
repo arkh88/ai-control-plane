@@ -1,5 +1,11 @@
 name: ai-control-plane
 
+x-governance-db-env: &governance-db-env
+  AICP_GOVERNANCE_DB_HOST: "postgres"
+  AICP_GOVERNANCE_DB_USER: "aicp"
+  AICP_GOVERNANCE_DB_NAME: "aicp"
+  AICP_GOVERNANCE_DB_PASSWORD: "${AICP_POSTGRES_PASSWORD:?Set AICP_POSTGRES_PASSWORD}"
+
 services:
   gateway:
     build:
@@ -12,21 +18,24 @@ services:
       - "127.0.0.1:8000:8000"
 
     environment:
+      <<: *governance-db-env
       PYTHONUNBUFFERED: "1"
       MOCK_PROVIDER_URL: "http://mock-provider:8001"
       OPA_URL: "http://opa:8181"
       AICP_API_KEY_SHA256: "${AICP_API_KEY_SHA256:?Set AICP_API_KEY_SHA256}"
       AICP_APP_ID: "${AICP_APP_ID:-demo-app}"
       AICP_EVIDENCE_BACKEND: "postgres"
-      AICP_EVIDENCE_DB_PATH: "/tmp/aicp-evidence/evidence.sqlite3"
-    # governance database — connectivity
-      AICP_GOVERNANCE_DB_HOST: "postgres"
-      AICP_GOVERNANCE_DB_USER: "aicp"
-      AICP_GOVERNANCE_DB_NAME: "aicp"
-      AICP_GOVERNANCE_DB_PASSWORD: "${AICP_POSTGRES_PASSWORD:?Set AICP_POSTGRES_PASSWORD}"
-    volumes:
-      - ./local-data/evidence:/tmp/aicp-evidence:ro
-    
+
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      opa:
+        condition: service_started
+      mock-provider:
+        condition: service_healthy
+
     security_opt:
       - no-new-privileges:true
 
@@ -41,6 +50,33 @@ services:
       retries: 3
       start_period: 10s
 
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: ai-control-plane:dev
+
+    # Forward migrations only. Never downgrade automatically.
+    command:
+      - python
+      - -m
+      - alembic
+      - upgrade
+      - head
+
+    environment:
+      <<: *governance-db-env
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    restart: "no"
+
+    security_opt:
+      - no-new-privileges:true
 
   mock-provider:
     build:
