@@ -20,6 +20,9 @@ RUN useradd --create-home --uid 10001 appuser
 # Copy application source.
 COPY --chown=appuser:appuser app/ ./app/
 
+# Database migrations, run by the one-shot migrate service.
+COPY --chown=appuser:appuser alembic.ini ./
+COPY --chown=appuser:appuser alembic/ ./alembic/
 # Run application without root privileges.
 USER appuser
 
