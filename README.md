@@ -1,231 +1,188 @@
 # AI Control Plane
 
-An open-source platform for AI runtime security enforcement and governance evidence.
+An open-source gateway that enforces authorization policy on AI model
+requests and records verifiable evidence of every decision.
 
-## Mission
+> **Status: pre-release (v0.1 in progress).** Suitable for local,
+> single-operator evaluation only. Do not expose it to untrusted networks.
+> See [Known limitations](#known-limitations).
 
-Enable organizations to securely deploy AI applications by enforcing authorization policies and generating auditable governance evidence.
+## What it does
 
-## MVP v0.1
+Every `POST /v1/chat/completions` request goes through these steps in order:
 
-- Authenticate AI applications.
-- Authorize access to approved AI models.
-- Enforce security policies using Open Policy Agent.
-- Store evidence of policy decisions.
-- Link technical controls to governance objectives.
-- Export and verify audit evidence.
+1. **Authenticate** the calling application by API key (`401` if invalid).
+2. **Authorize** the requested model with Open Policy Agent (`403` denied,
+   `404` unknown model).
+3. **Check the route** to a registered provider.
+4. **Commit evidence** of the decision to PostgreSQL, *before* any inference.
+5. **Forward** the request to the model provider (a mock provider for now).
 
-## Technology
+The gateway fails closed. If OPA, PostgreSQL or the evidence write fails, the
+request gets `503` and the provider is never called. Each decision is stored
+with its request ID, outcome, reason, policy version and mapped governance
+control IDs. Prompt content and credentials are never stored.
 
-Python, FastAPI, Open Policy Agent, PostgreSQL, pytest, Docker Compose.
+## Architecture
 
-## First Release Goal
+| Service | Role |
+| --- | --- |
+| `gateway` | FastAPI app: authentication, policy check, evidence, routing (port 8000, localhost only) |
+| `migrate` | One-shot Alembic job; the gateway starts only after it succeeds |
+| `opa` | Open Policy Agent serving `policies/model_access.rego` |
+| `postgres` | PostgreSQL 17: the only evidence store |
+| `mock-provider` | Deterministic test model; no GPU or external API |
 
-Demonstrate an allowed AI request, a denied AI request, and verifiable governance evidence linked to the applied security policy.
+Design decisions are recorded in [docs/decisions.md](docs/decisions.md).
 
-## Local Development
+## Quick start (Docker Compose)
 
-Create and activate a Python virtual environment,
-then install dependencies:
+Requires Docker with Compose v2.
 
+**1. Create a `.env` file** with a random API key digest and database password.
+The key itself is printed once. Keep it, because only its SHA-256 digest is stored.
 
 ```bash
+API_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+echo "Your API key: $API_KEY"
+cat > .env <<EOF
+AICP_API_KEY_SHA256=$(printf %s "$API_KEY" | shasum -a 256 | cut -d' ' -f1)
+AICP_POSTGRES_PASSWORD=$(python3 -c "import secrets; print(secrets.token_urlsafe(24))")
+AICP_APP_ID=demo-app
+EOF
+```
+
+`.env` is git-ignored. Never commit it. On Linux, use `sha256sum` in place of `shasum -a 256`.
+
+**2. Start the stack:**
+
+```bash
+docker compose up --build -d
+docker compose ps -a   # migrate: Exited (0); gateway: healthy
+```
+
+**3. Check readiness:**
+
+```bash
+curl -s http://127.0.0.1:8000/health/ready
+# {"status":"ready","checks":{"database":"ok","policy":"ok"}}
+```
+
+**4. Send an allowed and a denied request** (`demo-app` may use `local-small` only):
+
+```bash
+curl -s http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"local-small","messages":[{"role":"user","content":"Hello"}],"stream":false}'
+
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"restricted-small","messages":[{"role":"user","content":"Hello"}],"stream":false}'
+# 403
+```
+
+**5. Inspect the evidence:**
+
+```bash
+docker compose exec postgres psql -U aicp -d aicp -c \
+  "SELECT occurred_at, application_id, model_id, outcome, reason, policy_version, control_ids FROM decisions ORDER BY occurred_at;"
+```
+
+**Stop** with `docker compose down`. Add `-v` to also delete the evidence database.
+
+## API
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health/live` | Process is running (always `200` while up) |
+| `GET /health/ready` | `200` only if PostgreSQL evidence storage and the OPA policy are usable; otherwise `503` |
+| `POST /v1/chat/completions` | OpenAI-compatible subset: text-only, non-streaming, registered model required |
+| `GET /docs` | Interactive OpenAPI documentation |
+
+Every response carries an `X-Request-ID` header. That ID is also stored in the decision record.
+
+| Status | Meaning |
+| --- | --- |
+| `200` | Allowed; evidence committed, provider answered |
+| `401` | Missing or invalid API key |
+| `403` | Policy denied this application access to the model |
+| `404` | Model is not registered |
+| `422` | Request body failed validation |
+| `502` / `504` | Provider error or timeout (the allow evidence is already committed) |
+| `503` | Policy, evidence or route unavailable: failed closed, provider not called |
+
+## Configuration
+
+The gateway validates its configuration at startup and refuses to start when
+anything is missing or invalid. Errors name the variable, never its value.
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `AICP_API_KEY_SHA256` | Yes | | SHA-256 hex digest of the application API key |
+| `AICP_APP_ID` | No | `demo-app` | Application identity for that key |
+| `AICP_GOVERNANCE_DB_HOST` / `_USER` / `_PASSWORD` / `_NAME` | Yes | | PostgreSQL connection (set by Compose) |
+| `OPA_URL` | No | `http://opa:8181` | OPA base URL |
+| `MOCK_PROVIDER_URL` | No | `http://mock-provider:8001` | Provider base URL |
+| `AICP_POLICY_TIMEOUT_SECONDS` | No | `2.0` | OPA request timeout |
+| `AICP_PROVIDER_TIMEOUT_SECONDS` | No | `5.0` | Provider request timeout |
+
+With Compose, set only `AICP_API_KEY_SHA256`, `AICP_POSTGRES_PASSWORD` and
+optionally `AICP_APP_ID` in `.env`.
+
+## Development
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 ```
 
-`requirements.txt` contains runtime dependencies only (used by the Docker image).
-`requirements-dev.txt` adds test, lint and audit tools.
-
-Start the development server:
-
-```bash
-uvicorn app.main:app --reload --host 127.0.0.1
-```
-
-Endpoints:
-
-- GET /health/live — application liveness
-- GET /docs — interactive OpenAPI documentation
-
-The service currently has no authentication
-or model inference capabilities.
-
-## Automated Testing
-
-The project uses pytest and FastAPI TestClient.
-
-Install dependencies:
-
-    python -m pip install -r requirements.txt
-
-Run all tests:
-
-    python -m pytest -v
-
-Current tests cover:
-- API liveness response
-- Health response schema
-- JSON content type
-- Unknown endpoint handling
-
-Future tests will cover:
-- Application authentication
-- OPA authorization
-- Fail-closed policy enforcement
-- Model routing
-- Governance evidence integrity
-
-## Docker Development
-
-Build the application image:
-
-```bash
-docker build -t ai-control-plane:day6 .
-```
-
-Run the API:
-
-```bash
-docker run --rm \
-  --name ai-control-plane-day6 \
-  -p 127.0.0.1:8000:8000 \
-  ai-control-plane:test
-```
-
-Test the health endpoint:
-
-```bash
-curl http://127.0.0.1:8000/health/live
-```
-
-Interactive API documentation:
-
-http://127.0.0.1:8000/docs
-
-The container runs as a non-root user.
-
-The API is bound to localhost on the host machine.
-Do not expose this development configuration publicly.
-
-## Development Quality Checks
-
-Run the application:
-
-    docker compose up --build -d
-
-Check the application:
-
-    curl http://127.0.0.1:8000/health/live
-
-Stop the application:
-
-    docker compose down
-
-Run linting and formatting checks:
-
-    ruff check app tests
-    ruff format --check app tests
-
-Run automated tests:
-
-    python -m pytest -v
-
-Run the end-to-end Compose smoke test (needs Docker and a free port 8000;
-stop your own stack with `docker compose down` first):
-
-    scripts/compose_smoke_test.sh
-
-It starts the whole stack on a fresh, throwaway database under its own
-project name, then checks migrations, allow/deny/404/401 responses, the
-evidence rows in PostgreSQL, fail-closed behavior during a database outage,
-and that a failed migration keeps the gateway down. CI runs it on every
-pull request. It never touches your normal database volume or `.env`.
-
-CI checks are defined in .github/workflows/ci.yml.
-
-## Chat Completions API
-
-Endpoint: POST /v1/chat/completions
-
-MVP v0.1 contract:
-- Text-only messages
-- Non-streaming requests
-- Required registered-model identifier
-- Strict Pydantic input validation
-- OpenAI-compatible response schema subset
-
-Current behavior:
-- Valid requests return HTTP 501 until Day 9
-- Invalid requests return HTTP 422
-
-Authentication, policy enforcement, and model routing
-are not implemented yet.
-
-Do not expose this development endpoint publicly.
-
-## Mock AI Provider
-
-The project includes a deterministic mock inference provider.
-
-Location: `app/mock_provider.py`
-
-The mock provider:
-- Accepts text-only chat completion requests.
-- Reuses the gateway's Pydantic request schema.
-- Returns predictable assistant responses.
-- Requires no GPU or external AI API.
-- Does not echo prompt content.
-- Runs as a separate Docker Compose service.
-
-Its completion identifiers and timestamps are fixed
-test fixtures, not production audit identifiers.
-
-Start services:
-
-    docker compose up --build -d
-
-Check containers:
-
-    docker compose ps
-
-Stop services:
-
-    docker compose down
-
-The mock provider listens on port 8001 inside
-the Compose network but is not published to the host.
-
-The gateway-to-provider connection will be
-implemented on Day 10.
-
-## Application Authentication
-
-The inference gateway requires an application API key.
-
-Authentication uses:
-
-- Authorization: Bearer <api-key>
-- SHA-256 digest comparison
-- Constant-time digest verification
-- Trusted application identity
-- Fail-closed behavior when configuration is missing
-
-Environment variables:
-
-- AICP_API_KEY_SHA256: SHA-256 digest of the API key
-- AICP_APP_ID: trusted application identifier
-
-The API key must be randomly generated with high entropy.
-
-Missing or invalid credentials return HTTP 401.
-Invalid authentication configuration returns HTTP 503.
-
-The model provider is never called for unauthenticated
-requests.
-
-This initial version supports one configured application.
-Multiple application identities, credential revocation,
-authorization policies, and audit evidence are future work.
-
-The API must remain restricted to local development.
-Production deployment requires TLS and additional controls.
+`requirements.txt` holds runtime dependencies only and is what the Docker image
+installs. `requirements-dev.txt` adds test, lint and audit tools.
+
+| Check | Command |
+| --- | --- |
+| Lint and format | `ruff check app tests alembic && ruff format --check app tests alembic` |
+| Unit and gateway tests (no services needed) | `python -m pytest -q` |
+| Dependency audit | `pip-audit -r requirements.txt --strict` |
+| Rego policy tests | `docker run --rm -v "$PWD:/work" -w /work openpolicyagent/opa:1.21.4 test policies policy_tests -v` |
+| End-to-end Compose smoke test | `docker compose down && scripts/compose_smoke_test.sh` |
+
+The **unit tests** use an in-memory evidence store and mocked OPA and provider,
+so they need no Docker. **PostgreSQL integration tests**
+(`tests/test_postgres_schema.py`) run in CI against a disposable database.
+
+The **Compose smoke test** starts the whole stack on a fresh, throwaway
+database under its own project name, then checks:
+- migrations
+- allow, deny, 404 and 401 responses
+- the evidence rows
+- readiness
+- fail-closed behaviour during a database outage
+- that a failed migration keeps the gateway down
+
+It never touches your own database volume or `.env`.
+
+CI (`.github/workflows/ci.yml`) runs all of this on every pull request.
+Contributions go through a pull request with green checks.
+
+## Known limitations
+
+- **One application identity**, configured by environment variable. Revocable,
+  database-backed API keys are planned.
+- **Policy data is duplicated** between `policies/model_access.rego` and
+  `app/model_registry.py`. A single source is planned.
+- **Evidence is not yet tamper-evident.** A hash chain, insert-only database
+  role and offline verification are planned.
+- **Only the mock provider** is supported. No TLS termination, rate limiting,
+  streaming or metrics yet.
+
+The full plan is in [docs/production-30-day-plan.md](docs/production-30-day-plan.md),
+and session-by-session progress is in [docs/progress.md](docs/progress.md).
+
+## Security
+
+Report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
+
+## License
+
+[Apache License 2.0](LICENSE)

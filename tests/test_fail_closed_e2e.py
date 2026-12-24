@@ -2,20 +2,15 @@
 
 import hashlib
 import json
-import sqlite3
-from contextlib import closing
 from uuid import UUID
 
 import httpx
 import pytest
+from fakes import InMemoryEvidenceWriter
 from fastapi.testclient import TestClient
 
 from app.auth import require_application
-from app.evidence import (
-    EvidenceStore,
-    EvidenceStoreError,
-    get_evidence_store,
-)
+from app.evidence import get_evidence_store
 from app.main import app
 from app.policy_client import get_policy_client
 from app.provider_client import get_provider_client
@@ -36,32 +31,16 @@ def payload(model="local-small"):
     }
 
 
-def evidence_rows(db_path):
-    """Read only records committed to a separate connection."""
-
-    if not db_path.exists():
-        return []
-
-    with closing(sqlite3.connect(db_path)) as connection:
-        connection.row_factory = sqlite3.Row
-        rows = connection.execute(
-            "SELECT * FROM policy_evidence ORDER BY rowid"
-        ).fetchall()
-
-        return [dict(row) for row in rows]
-
-
 @pytest.fixture
-def security_lab(monkeypatch, tmp_path):
+def security_lab(monkeypatch):
     """Trace OPA, evidence commits, and provider invocations."""
 
-    db_path = tmp_path / "evidence.sqlite3"
     events = []
+    evidence = InMemoryEvidenceWriter(events=events)
     provider_calls = []
 
     state = {
         "opa": "allow",
-        "evidence": "ok",
         "provider": "ok",
     }
 
@@ -78,16 +57,6 @@ def security_lab(monkeypatch, tmp_path):
         hashlib.sha256(TEST_KEY.encode()).hexdigest(),
     )
     monkeypatch.setenv("AICP_APP_ID", "demo-app")
-
-    class TracedEvidenceStore(EvidenceStore):
-        def write(self, record):
-            events.append("evidence_attempt")
-
-            if state["evidence"] == "fail":
-                raise EvidenceStoreError("Simulated evidence commit failure")
-
-            super().write(record)
-            events.append("evidence_committed")
 
     def opa_handler(request):
         events.append("opa")
@@ -136,7 +105,7 @@ def security_lab(monkeypatch, tmp_path):
         # processes the request.
         assert "evidence_committed" in events
 
-        rows = evidence_rows(db_path)
+        rows = evidence.rows
         assert rows
         assert rows[-1]["outcome"] == "allow"
 
@@ -209,11 +178,11 @@ def security_lab(monkeypatch, tmp_path):
     monkeypatch.setitem(
         app.dependency_overrides,
         get_evidence_store,
-        lambda: TracedEvidenceStore(str(db_path)),
+        lambda: evidence,
     )
 
     return {
-        "db_path": db_path,
+        "evidence": evidence,
         "events": events,
         "calls": provider_calls,
         "state": state,
@@ -239,7 +208,7 @@ def test_approved_request_commits_before_inference(security_lab):
     ]
     assert len(lab["calls"]) == 1
 
-    record = evidence_rows(lab["db_path"])[0]
+    record = lab["evidence"].rows[0]
 
     assert record["outcome"] == "allow"
     assert record["reason"] == "ALLOW"
@@ -261,7 +230,7 @@ def test_missing_auth_blocks_everything(security_lab):
     assert response.status_code == 401
     assert lab["events"] == []
     assert lab["calls"] == []
-    assert evidence_rows(lab["db_path"]) == []
+    assert lab["evidence"].rows == []
 
 
 # 3. OPA denial is recorded, and inference is blocked.
@@ -283,7 +252,7 @@ def test_policy_denial_blocks_inference(security_lab):
     ]
     assert lab["calls"] == []
 
-    record = evidence_rows(lab["db_path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "deny"
     assert record["reason"] == "MODEL_NOT_ALLOWED"
 
@@ -302,7 +271,7 @@ def test_unknown_model_blocks_inference(security_lab):
     assert response.status_code == 404
     assert lab["calls"] == []
 
-    record = evidence_rows(lab["db_path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "deny"
     assert record["reason"] == "MODEL_NOT_REGISTERED"
 
@@ -321,7 +290,7 @@ def test_opa_timeout_blocks_inference(security_lab):
     assert response.status_code == 503
     assert lab["calls"] == []
 
-    record = evidence_rows(lab["db_path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "error"
     assert record["reason"] == "POLICY_EVALUATION_ERROR"
 
@@ -340,7 +309,7 @@ def test_malformed_policy_decision_fails_closed(security_lab):
     assert response.status_code == 503
     assert lab["calls"] == []
 
-    record = evidence_rows(lab["db_path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "error"
     assert record["reason"] == "POLICY_EVALUATION_ERROR"
 
@@ -361,7 +330,7 @@ def test_approved_but_unknown_route_blocks_inference(
     assert response.status_code == 503
     assert lab["calls"] == []
 
-    record = evidence_rows(lab["db_path"])[0]
+    record = lab["evidence"].rows[0]
     assert record["outcome"] == "error"
     assert record["reason"] == "ROUTE_UNAVAILABLE"
 
@@ -371,7 +340,7 @@ def test_evidence_commit_failure_blocks_inference(
     security_lab,
 ):
     lab = security_lab
-    lab["state"]["evidence"] = "fail"
+    lab["evidence"].fail = True
 
     response = client.post(
         "/v1/chat/completions",
@@ -387,7 +356,7 @@ def test_evidence_commit_failure_blocks_inference(
         "evidence_attempt",
     ]
     assert lab["calls"] == []
-    assert evidence_rows(lab["db_path"]) == []
+    assert lab["evidence"].rows == []
 
 
 # 9. A provider HTTP error happens after evidence commit.
@@ -412,7 +381,7 @@ def test_provider_failure_preserves_allow_evidence(
     ]
 
     assert len(lab["calls"]) == 1
-    assert evidence_rows(lab["db_path"])[0]["outcome"] == "allow"
+    assert lab["evidence"].rows[0]["outcome"] == "allow"
 
 
 # 10. Provider timeout also happens after evidence commit.
@@ -437,4 +406,4 @@ def test_provider_timeout_preserves_allow_evidence(
     ]
 
     assert len(lab["calls"]) == 1
-    assert evidence_rows(lab["db_path"])[0]["outcome"] == "allow"
+    assert lab["evidence"].rows[0]["outcome"] == "allow"

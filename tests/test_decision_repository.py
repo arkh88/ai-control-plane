@@ -1,30 +1,70 @@
-"""Day 28: transactional decision repository tests."""
+"""Transactional decision repository tests.
 
+These run the async repository used by the gateway against a migrated
+SQLite file through aiosqlite, so they need no PostgreSQL server. The
+PostgreSQL CI job runs the same repository against real PostgreSQL.
+"""
+
+import asyncio
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 from alembic import command
-from app.decision_repository import (
+from app.async_decision_repository import (
+    AsyncDecisionRepository,
     DecisionRepositoryError,
-    PostgresDecisionRepository,
 )
 from app.evidence import EvidenceRecord
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class SyncRepository:
+    """Run async repository calls from plain synchronous tests."""
+
+    def __init__(self, engine):
+        self._repository = AsyncDecisionRepository(engine)
+
+    def write(self, record):
+        asyncio.run(self._repository.write(record))
+
+    def get_by_request_id(self, request_id):
+        return asyncio.run(self._repository.get_by_request_id(request_id))
+
+
 @pytest.fixture
 def database(tmp_path):
-    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'decisions.db'}")
+    path = tmp_path / "decisions.db"
+    migrate_engine = create_engine(f"sqlite+pysqlite:///{path}")
     config = Config(str(ROOT / "alembic.ini"))
 
-    with engine.begin() as connection:
+    with migrate_engine.begin() as connection:
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
+
+    migrate_engine.dispose()
+
+    # NullPool: each asyncio.run() gets fresh connections.
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{path}",
+        poolclass=NullPool,
+    )
+
+    try:
+        yield engine
+    finally:
+        asyncio.run(engine.dispose())
+
+
+@pytest.fixture
+def schema(tmp_path, database):
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'decisions.db'}")
 
     try:
         yield engine
@@ -46,8 +86,8 @@ def make_record(**changes):
 
 
 # Test 1: schema exists and excludes sensitive request fields.
-def test_decisions_schema_is_minimal(database):
-    columns = {col["name"] for col in inspect(database).get_columns("decisions")}
+def test_decisions_schema_is_minimal(database, schema):
+    columns = {col["name"] for col in inspect(schema).get_columns("decisions")}
 
     assert {
         "evidence_id",
@@ -62,14 +102,14 @@ def test_decisions_schema_is_minimal(database):
         "control_ids",
     } == columns
 
-    repo = PostgresDecisionRepository(database)
+    repo = SyncRepository(database)
 
     assert repo.get_by_request_id(str(uuid4())) is None
 
 
 # Test 2: a successful write is visible from a new connection.
 def test_approved_decision_is_committed(database):
-    repo = PostgresDecisionRepository(database)
+    repo = SyncRepository(database)
     record = make_record()
 
     repo.write(record)
@@ -90,7 +130,7 @@ def test_approved_decision_is_committed(database):
 
 # Test 3: duplicate request IDs cannot overwrite evidence.
 def test_duplicate_request_id_is_rejected(database):
-    repo = PostgresDecisionRepository(database)
+    repo = SyncRepository(database)
 
     first = make_record()
     duplicate = make_record(
@@ -113,7 +153,7 @@ def test_duplicate_request_id_is_rejected(database):
 
 # Test 4: unknown models must still have denial evidence.
 def test_unknown_model_denial_can_be_stored(database):
-    repo = PostgresDecisionRepository(database)
+    repo = SyncRepository(database)
     record = make_record(
         model_id="unregistered-model",
         outcome="deny",
@@ -131,7 +171,7 @@ def test_unknown_model_denial_can_be_stored(database):
 
 # Test 5: OPA errors preserve missing version information.
 def test_opa_error_keeps_not_reported_version(database):
-    repo = PostgresDecisionRepository(database)
+    repo = SyncRepository(database)
     record = make_record(
         outcome="error",
         reason="POLICY_EVALUATION_ERROR",
@@ -152,7 +192,7 @@ def test_opa_error_keeps_not_reported_version(database):
 
 # Test 6: the database rejects unsupported outcome values.
 def test_invalid_outcome_is_rejected(database):
-    repo = PostgresDecisionRepository(database)
+    repo = SyncRepository(database)
     record = make_record(outcome="unsupported")
 
     with pytest.raises(DecisionRepositoryError):
@@ -163,7 +203,7 @@ def test_invalid_outcome_is_rejected(database):
 
 # Test 7: unknown governance reasons fail rather than vanish.
 def test_unmapped_reason_is_rejected(database):
-    repo = PostgresDecisionRepository(database)
+    repo = SyncRepository(database)
     record = make_record(reason="UNKNOWN_CONTROL_REASON")
 
     with pytest.raises(DecisionRepositoryError):
@@ -175,12 +215,12 @@ def test_unmapped_reason_is_rejected(database):
 # Test 8: storage failures are surfaced to the caller.
 def test_missing_decision_table_raises_repository_error():
     # Deliberately omit migrations to simulate unusable storage.
-    engine = create_engine("sqlite+pysqlite:///:memory:")
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=NullPool)
 
     try:
-        repo = PostgresDecisionRepository(engine)
+        repo = SyncRepository(engine)
 
         with pytest.raises(DecisionRepositoryError):
             repo.write(make_record())
     finally:
-        engine.dispose()
+        asyncio.run(engine.dispose())

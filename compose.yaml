@@ -24,7 +24,6 @@ services:
       OPA_URL: "http://opa:8181"
       AICP_API_KEY_SHA256: "${AICP_API_KEY_SHA256:?Set AICP_API_KEY_SHA256}"
       AICP_APP_ID: "${AICP_APP_ID:-demo-app}"
-      AICP_EVIDENCE_BACKEND: "postgres"
 
     depends_on:
       migrate:

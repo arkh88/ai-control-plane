@@ -14,13 +14,11 @@ VALID_DIGEST = hashlib.sha256(b"settings-test-key").hexdigest()
 
 def test_valid_configuration_loads(monkeypatch):
     monkeypatch.setenv("AICP_API_KEY_SHA256", VALID_DIGEST)
-    monkeypatch.setenv("AICP_EVIDENCE_BACKEND", "postgres")
     monkeypatch.setenv("AICP_POLICY_TIMEOUT_SECONDS", "1.5")
 
     settings = load_settings()
 
     assert settings.api_key_sha256 == VALID_DIGEST
-    assert settings.evidence_backend == "postgres"
     assert settings.policy_timeout_seconds == 1.5
     assert settings.opa_url == "http://opa:8181"
 
@@ -30,7 +28,6 @@ def test_valid_configuration_loads(monkeypatch):
     [
         ("AICP_API_KEY_SHA256", "not-a-sha256-digest"),
         ("AICP_APP_ID", "bad app id!"),
-        ("AICP_EVIDENCE_BACKEND", "memory"),
         ("OPA_URL", "ftp://opa:8181"),
         ("AICP_PROVIDER_TIMEOUT_SECONDS", "0"),
     ],
@@ -46,14 +43,10 @@ def test_invalid_value_is_rejected_by_name(monkeypatch, variable, value):
     assert value not in str(error.value)
 
 
-@pytest.mark.parametrize(
-    "variable",
-    ["AICP_API_KEY_SHA256", "AICP_EVIDENCE_BACKEND"],
-)
-def test_missing_required_value_is_rejected(monkeypatch, variable):
-    monkeypatch.delenv(variable, raising=False)
+def test_missing_api_key_digest_is_rejected(monkeypatch):
+    monkeypatch.delenv("AICP_API_KEY_SHA256", raising=False)
 
-    with pytest.raises(RuntimeError, match=variable):
+    with pytest.raises(RuntimeError, match="AICP_API_KEY_SHA256"):
         load_settings()
 
 
@@ -61,6 +54,16 @@ def test_invalid_configuration_stops_startup(monkeypatch):
     monkeypatch.setenv("AICP_API_KEY_SHA256", "invalid")
 
     with pytest.raises(RuntimeError, match="AICP_API_KEY_SHA256"):
+        with TestClient(app):
+            pass
+
+
+def test_missing_database_configuration_stops_startup(monkeypatch):
+    # PostgreSQL is the only evidence store, so the gateway must not
+    # start without its connection settings.
+    monkeypatch.delenv("AICP_GOVERNANCE_DB_HOST", raising=False)
+
+    with pytest.raises(RuntimeError, match="AICP_GOVERNANCE_DB_HOST"):
         with TestClient(app):
             pass
 
@@ -79,3 +82,4 @@ def test_lifespan_creates_and_closes_shared_clients():
     assert provider_client.is_closed
     assert app.state.policy_client is None
     assert app.state.provider_client is None
+    assert app.state.governance_async_engine is None

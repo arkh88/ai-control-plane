@@ -21,7 +21,7 @@ This is a **development-stage control plane**, not a production-certified securi
 | OPA client | HTTPX async | Call OPA Data API with short timeout and strict response validation | Implemented |
 | AI provider client | HTTPX async | Forward approved requests to deterministic mock provider | Implemented |
 | Governance logging | Python logging, JSON | Correlated, privacy-minimized operational decision events | Implemented |
-| Evidence store | Python sqlite3, SQLite | Commit an authorization/evaluation/route record before inference | Implemented; local-only |
+| Evidence store | PostgreSQL 17, SQLAlchemy async (psycopg) | Commit an authorization/evaluation/route record before inference | Implemented; local-only |
 | Governance control mapping | Python mapping/catalog | Associate reason codes with internal control identifiers | Implemented |
 | Development orchestration | Docker Compose | Gateway, mock-provider and OPA networking | Implemented |
 | Verification | pytest, Rego tests, Ruff, GitHub Actions | Unit, integration, enforcement and fail-closed regression | Implemented |
@@ -61,7 +61,7 @@ The gateway generates a UUID request ID. It is returned through `X-Request-ID` a
 4. Reject invalid, absent, unavailable, contradictory, or disallowing OPA decisions. No provider request is made.
 5. For an OPA `allow`, verify a registered, approved destination exists; a policy allow alone cannot invent a route.
 6. Construct an `EvidenceRecord` with request ID, application ID, model ID, outcome, reason, policy reference, reported version and mapped control IDs.
-7. Execute the SQLite write/transaction. If persistence fails, reject with HTTP 503 and **do not** contact the provider.
+7. Commit the PostgreSQL evidence transaction. If persistence fails, reject with HTTP 503 and **do not** contact the provider.
 8. Log the policy outcome as a JSON event after evidence commit, then forward approved requests through HTTPX.
 9. Return the mock response or a mapped provider timeout/error. Evidence is an authorization decision, not a guarantee of provider success.
 
@@ -110,28 +110,28 @@ Python also records operational error reasons such as `POLICY_EVALUATION_ERROR` 
 
 Earlier implementation specified `local-small` and `restricted-small`, routed to `mock-provider`. Application identities used in tests/examples include `demo-app`, `test-app` and `finance-assistant`. The exact effective registry and allowlist must be confirmed in `app/model_registry.py` and the deployed Rego policy before changing them.
 
-## 7. Governance evidence model (current SQLite prototype)
+## 7. Governance evidence model (PostgreSQL)
 
-**Implementation files expected:** `app/evidence.py`, `app/governance_controls.py`; database mounted in development Compose under `/tmp/aicp-evidence/evidence.sqlite3`, typically backed by `local-data/evidence/` on the host.
+**Implementation files:** `app/evidence.py` (record and dependency), `app/postgres_evidence.py`, `app/async_decision_repository.py`, `app/governance_models.py`, `app/governance_controls.py`. The schema is created by Alembic (`alembic/versions/`) through the one-shot `migrate` Compose service.
 
-**Table:** `policy_evidence`
+**Table:** `decisions`
 
 | Column | Semantics |
 | --- | --- |
-| `evidence_id` | UUID-style record identifier / primary key |
+| `evidence_id` | UUID record identifier / primary key |
 | `request_id` | Unique gateway correlation identifier |
-| `occurred_at` | UTC timestamp |
+| `occurred_at` | Timezone-aware UTC timestamp |
 | `application_id` | Trusted application identity |
 | `model_id` | Requested logical model identifier |
-| `outcome` | `allow`, `deny`, or `error` |
-| `reason` | Decision or error reason |
+| `outcome` | `allow`, `deny`, or `error` (database `CHECK` constraint) |
+| `reason` | Decision or error reason; must map to governance controls |
 | `policy_ref` | Logical policy reference, e.g. `aicp.authz.decision` |
 | `policy_version` | Reported version, e.g. `model-access/v1`, or `not_reported` |
 | `control_ids` | JSON list of internal control IDs |
 
-The Day 22 migration adds `policy_version` and `control_ids` to an existing Day 20 SQLite table, without relabeling older evidence. Older records retain `not_reported` and `[]`.
+Each write is one async PostgreSQL transaction. The gateway forwards inference only after the commit is acknowledged. If the write fails, the request gets 503 and the provider is not called. This is not yet tamper-evident storage (hash chain and insert-only role are planned in P15-P17).
 
-The SQLite write is a transactional insert that must successfully return before inference is forwarded. The current implementation is suitable for a low-volume local MVP, not distributed exactly-once processing or tamper-evident storage.
+The earlier SQLite prototype (`policy_evidence` table) was retired in P5; see ADR-012.
 
 ### Current internal controls
 
@@ -160,7 +160,7 @@ These are **internal project IDs**, not certified mappings to NIST, ISO, or any 
 | `AICP_APP_ID` | Authenticated application identity in local MVP | No, but security-relevant |
 | `MOCK_PROVIDER_URL` | Approved internal mock provider base URL | No; restrict destinations |
 | `OPA_URL` | Internal OPA base URL | No; must be trusted |
-| `AICP_EVIDENCE_DB_PATH` | Absolute path for SQLite file | No; data file is sensitive |
+| `AICP_GOVERNANCE_DB_HOST` / `_USER` / `_PASSWORD` / `_NAME` | PostgreSQL evidence connection | Password: yes |
 
 Do not commit raw API keys, live `.env` files, database contents, prompts, provider responses, or production credentials. The local `AICP_API_KEY` shell variable is used to send test calls; it is not a server-side configuration secret to commit.
 
@@ -175,7 +175,10 @@ app/
   model_registry.py       # Logical models, fixed approved routes
   policy_client.py        # Async OPA HTTPX client and Pydantic decision validation
   policy_audit.py         # Structured JSON policy decision logs
-  evidence.py             # SQLite evidence record and persistence
+  settings.py             # Typed configuration validated at startup
+  evidence.py             # Evidence record and evidence-store dependency
+  postgres_evidence.py    # PostgreSQL evidence store adapter
+  async_decision_repository.py  # Async decisions-table writes and reads
   governance_controls.py  # Internal control mapping
   provider_client.py      # HTTPX provider client
   mock_provider.py        # Deterministic mock inference service

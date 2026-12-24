@@ -8,13 +8,11 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
-from starlette.concurrency import run_in_threadpool
 
 from app.auth import ApplicationIdentity, require_application
 from app.evidence import (
     AsyncEvidenceWriter,
     EvidenceRecord,
-    EvidenceStore,
     EvidenceStoreError,
     get_evidence_store,
 )
@@ -48,10 +46,9 @@ async def lifespan(application: FastAPI):
     # surfacing later as HTTP 503 responses.
     settings = load_settings()
 
-    engine = None
-
-    if settings.evidence_backend == "postgres":
-        engine = create_async_governance_engine(database_url_from_env())
+    # PostgreSQL is the only evidence store. Missing database
+    # settings raise here and stop startup.
+    engine = create_async_governance_engine(database_url_from_env())
 
     policy_client = httpx.AsyncClient(
         base_url=settings.opa_url,
@@ -81,8 +78,7 @@ async def lifespan(application: FastAPI):
         await provider_client.aclose()
         await policy_client.aclose()
 
-        if engine is not None:
-            await engine.dispose()
+        await engine.dispose()
 
 
 app = FastAPI(
@@ -230,7 +226,7 @@ async def create_chat_completion(
         Depends(get_policy_client),
     ],
     evidence_store: Annotated[
-        EvidenceStore | AsyncEvidenceWriter,
+        AsyncEvidenceWriter,
         Depends(get_evidence_store),
     ],
 ) -> ChatCompletionResponse:
@@ -255,15 +251,8 @@ async def create_chat_completion(
         )
 
         try:
-            if isinstance(evidence_store, EvidenceStore):
-                # Compatibility for legacy SQLite regression tests.
-                await run_in_threadpool(
-                    evidence_store.write,
-                    record,
-                )
-            else:
-                # Production PostgreSQL path: native async I/O.
-                await evidence_store.write(record)
+            # Returns only after PostgreSQL confirms the commit.
+            await evidence_store.write(record)
         except EvidenceStoreError as exc:
             raise HTTPException(
                 status_code=503,
