@@ -27,6 +27,7 @@
 | ADR-009 | Use native async SQLAlchemy/Psycopg for runtime PostgreSQL evidence | Approved — implementation in Day 29 | Controlled cutover and load testing |
 | ADR-010 | Use PostgreSQL as the authoritative store for new runtime evidence | Implemented after Day 30 verification | Preserve historical SQLite; review any future migration separately |
 | ADR-011 | Re-scope sessions 31–60 to a production-ready single-organization MVP | Approved — active plan | Follow [`production-30-day-plan.md`](production-30-day-plan.md); classification deferred to v0.2 |
+| ADR-012 | One-shot migration service; PostgreSQL is the sole evidence store; development data discarded | Implemented (P2) | Compose smoke test in CI (P3) |
 ---
 
 ## ADR-001 — Python-first, containerized development MVP
@@ -293,43 +294,46 @@ The historical-data migration policy, database resilience, alerting, retention, 
 
 ## ADR-011 — Re-scope Sessions 31–60 to a Production-Ready Single-Organization MVP
 
-**Recorded:** 2026-11-06
-**Status:** Approved — active working schedule
+
+---
+
+## ADR-012 — One-Shot Migration Service and PostgreSQL as the Sole Evidence Store
+
+**Recorded:** 2026-12-24
+**Status:** Implemented (P2 / Day 32)
 
 ### Context
 
-After the Day 30 PostgreSQL cutover, two independent code reviews rated the
-project as a disciplined, security-first MVP (≈7.5/10 code quality) but far from
-production-ready (≈4/10). Key gaps: the Compose stack does not run migrations,
-governance configuration is duplicated across Rego, Python and the database,
-authentication supports a single environment-configured key, `policy_version`
-is optional, inference outcomes are not recorded, HTTP clients are built per
-request, and there is no readiness check, backup, TLS or monitoring.
-
-The remaining revised roadmap (Days 31–60) targets a lab-grade v0.1 and does not
-schedule several of these items.
+A fresh `docker compose up` created no database tables, so every chat request
+returned HTTP 503. The gateway also still mounted the legacy SQLite evidence
+directory. ADR-010 required historical SQLite evidence to be retained.
 
 ### Decision
 
-Replace the revised Days 31–60 with [`production-30-day-plan.md`](production-30-day-plan.md)
-(sessions P1–P30). The target is a single-organization, single-VM, TLS-fronted
-deployment with database-backed credentials, a verified policy bundle, one real
-provider, append-only hash-chained evidence, monitoring and tested backups.
+- A dedicated `migrate` Compose service runs `alembic upgrade head` after PostgreSQL
+  is healthy, then exits. The gateway starts only after `migrate` completes
+  successfully. The gateway never applies migrations itself, and no automatic
+  downgrade is performed.
+- PostgreSQL (`aicp-postgres-data` volume) is the **only** evidence store.
+  The SQLite evidence mount and path are removed from Compose.
 
-### Scope changes
+### Disposal of pre-production development evidence
 
-- **Deferred to v0.2:** trusted data-classification routing (CTRL-002), streaming,
-  SSO, distributed rate limiting, Kubernetes.
-- **Brought forward:** threat model v1 (P7), full-stack Compose acceptance test in CI (P3).
-- **Added:** DB-backed credential lifecycle, readiness endpoint, request limits,
-  database role separation, metrics, TLS, image hardening, backup/restore, load test.
+All evidence recorded before P2 (historical SQLite records and the previous
+development PostgreSQL volume) came from local development and testing only, with no
+real applications or users. It was **intentionally discarded** on 2026-12-24 and the
+database was recreated from migrations. This supersedes ADR-010's retention clause
+for development data. Retention requirements for production evidence will be
+defined with the backup and retention policy (P25).
 
-### Consequences
+### Security behavior
 
-- Original MVP scope item "classification-aware routing" is not delivered in v0.1;
-  the release notes and known-limitations list must say so.
-- Historical SQLite evidence remains preserved per ADR-010; it is archived before
-  its runtime mount is removed (P2).
-- The 60-session commitment is unchanged; the original 63-day baseline and revised
-  schedule remain in `roadmap-60-days.md` for comparison.
+- A failed migration prevents the gateway from starting (fail closed).
+- Re-running `migrate` against an up-to-date database is a no-op.
+- Evidence persists across `docker compose down` / `up`; only `down -v` deletes it.
 
+### Limitations
+
+- The legacy SQLite code path remains in the codebase until P5 removes it.
+- Migrations and the application share one database role until P17 separates them.
+- Destructive migrations still require manual review before merge.
