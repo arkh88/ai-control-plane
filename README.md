@@ -130,6 +130,17 @@ Run automated tests:
 
     python -m pytest -v
 
+Run the end-to-end Compose smoke test (needs Docker and a free port 8000;
+stop your own stack with `docker compose down` first):
+
+    scripts/compose_smoke_test.sh
+
+It starts the whole stack on a fresh, throwaway database under its own
+project name, then checks migrations, allow/deny/404/401 responses, the
+evidence rows in PostgreSQL, fail-closed behavior during a database outage,
+and that a failed migration keeps the gateway down. CI runs it on every
+pull request. It never touches your normal database volume or `.env`.
+
 CI checks are defined in .github/workflows/ci.yml.
 
 ## Chat Completions API
