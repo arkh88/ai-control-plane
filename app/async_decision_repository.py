@@ -3,19 +3,34 @@
 Runtime evidence must commit before approved inference.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import insert, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.decision_repository import (
-    DecisionRepositoryError,
-    StoredDecision,
-)
 from app.evidence import EvidenceRecord
 from app.governance_controls import controls_for_reason
 from app.governance_models import GovernanceDecision
+
+
+class DecisionRepositoryError(Exception):
+    """A governance decision could not be persisted or read."""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredDecision:
+    evidence_id: str
+    request_id: str
+    occurred_at: datetime
+    application_id: str
+    model_id: str
+    outcome: str
+    reason: str
+    policy_ref: str
+    policy_version: str
+    control_ids: tuple[str, ...]
 
 
 class AsyncDecisionRepository:

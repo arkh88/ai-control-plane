@@ -2,8 +2,10 @@
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.async_decision_repository import AsyncDecisionRepository
-from app.decision_repository import DecisionRepositoryError
+from app.async_decision_repository import (
+    AsyncDecisionRepository,
+    DecisionRepositoryError,
+)
 from app.evidence import EvidenceRecord, EvidenceStoreError
 
 

@@ -1,7 +1,5 @@
 """Typed gateway configuration, validated once at startup."""
 
-from typing import Literal
-
 from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -19,9 +17,6 @@ class Settings(BaseSettings):
         default="demo-app",
         validation_alias="AICP_APP_ID",
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
-    )
-    evidence_backend: Literal["postgres", "sqlite"] = Field(
-        validation_alias="AICP_EVIDENCE_BACKEND",
     )
     opa_url: str = Field(
         default="http://opa:8181",

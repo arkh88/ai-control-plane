@@ -1,6 +1,7 @@
-"""PostgreSQL connectivity for the governance data model.
+"""PostgreSQL connectivity for governance evidence.
 
-Day 23: connectivity only. No inference-path database cutover.
+The gateway uses the async engine. The sync engine is used only by
+Alembic migrations and tests.
 """
 
 import os
