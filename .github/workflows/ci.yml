@@ -25,7 +25,6 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install -r requirements.txt
           python -m pip install -r requirements-dev.txt
 
       - name: Check formatting
@@ -74,7 +73,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
 
       - name: Verify migrations and PostgreSQL schema
         env:
