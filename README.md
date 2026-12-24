@@ -28,9 +28,13 @@ Demonstrate an allowed AI request, a denied AI request, and verifiable governanc
 Create and activate a Python virtual environment,
 then install dependencies:
 
+
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 ```
+
+`requirements.txt` contains runtime dependencies only (used by the Docker image).
+`requirements-dev.txt` adds test, lint and audit tools.
 
 Start the development server:
 

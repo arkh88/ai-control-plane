@@ -1,4 +1,4 @@
-**Current checkpoint:** Day 30 complete; production plan session P1 (Day 31) next — see [`production-30-day-plan.md`](production-30-day-plan.md).
+**Current checkpoint:** P1 (Day 31) complete; P2 (Day 32) next — see [`production-30-day-plan.md`](production-30-day-plan.md).
 
 | Metric | Value |
 | --- | --- |
@@ -112,25 +112,25 @@ Deviation from roadmap (if any):
 Next task:
 ```
 
-### Day 22 handoff (completed, developer-reported)
+### Day 31 / P1 handoff
 
 ```text
-Date: 2026-10-29
-Day: 22
-Goal: Report OPA policy versions and link authorization evidence to internal controls.
-Implemented: model-access/v1 response metadata, Python validation, internal control mappings,
-             SQLite evidence migration preserving historic rows.
-Files changed: app/main.py, app/policy_client.py, app/evidence.py,
-               app/governance_controls.py, policies/model_access.rego,
-               policy_tests/model_access_test.rego, tests/test_governance_mapping.py,
-               and governance documentation (as described in the implementation walkthrough).
-Tests passing: 102 Python / 12 Rego (user-reported).
-Docker checks: OPA version reporting, SQLite migration and persistence verified (user-reported).
-GitHub Actions status: green (user-reported).
-Known issues: policy version is a reported label, not verified source provenance;
-              PostgreSQL/Alembic and classification rules still outstanding.
-Roadmap deviation: original Day 22 PostgreSQL/SQLAlchemy task deferred to revised Day 23.
-Next task: Day 23 PostgreSQL/SQLAlchemy foundation, retaining SQLite inference path.
+Date: 2026-12-[DD]
+Day: 31 (P1)
+Goal: Repository safeguards and dependency hygiene.
+Implemented: main ruleset (PR required, CI checks required, no force-push/deletion);
+             CI triggers limited to PRs and main; runtime/dev requirements split;
+             removed unused httpx2, httpcore2, opentelemetry-api, truststore, python-dotenv;
+             pip-audit in CI; Dependabot (pip, actions, docker); Apache-2.0 LICENSE;
+             SECURITY.md with private vulnerability reporting.
+Files changed: .github/workflows/ci.yml, .github/dependabot.yml, requirements.txt,
+               requirements-dev.txt, LICENSE, SECURITY.md, README.md, docs/progress.md
+Tests passing: 144 passed, 1 skipped (fresh venv); Rego tests via CI.
+Docker checks: gateway image builds; no pytest/ruff in image; app imports in image.
+GitHub Actions status: [green on PR #1]
+Known issues: docker compose chat requests still 503 (no migration step) — P2.
+Deviation from roadmap: none.
+Next task: P2 — migrate service in Compose; archive historical SQLite evidence per ADR-010.
 ```
 
 ## Weekly review checklist
