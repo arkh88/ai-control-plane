@@ -1,24 +1,24 @@
-**Current checkpoint:** Top line: P4 (Day 34) complete; P5 (Day 35) next — see [production-30-day-plan.md](production-30-day-plan.md).
+**Current checkpoint:** P5 (Day 35) complete; P6 (Day 36) next — see [production-30-day-plan.md](production-30-day-plan.md).
 
 | Metric | Value |
 | --- | --- |
-| Development sessions completed | 34 / 60 |
-| Remaining sessions | 26 |
-| Standard Python tests | 163 passing |
+| Development sessions completed | 35 / 60 |
+| Remaining sessions | 25 |
+| Standard Python tests | 158 passing (in-memory evidence fake; no services needed) |
 | PostgreSQL integration tests | 10 passing |
 | Rego tests | 12 passing |
 | Alembic revision | 0004_governance_decisions |
-| Active runtime evidence backend | PostgreSQL only (fresh database, migrated by Compose) |
+| Active runtime evidence backend | Native async PostgreSQL only (SQLite code removed, P5) |
 | Historical SQLite evidence | Discarded — development data only (ADR-012) |
 | Allow request | HTTP 200; committed PostgreSQL evidence |
 | Denied request | HTTP 403; committed PostgreSQL evidence |
 | PostgreSQL outage | HTTP 503; zero provider calls |
 | PostgreSQL recovery | HTTP 200; evidence committed |
-| Automatic SQLite fallback | Disabled; SQLite mount removed from Compose |
+| SQLite evidence code | Removed from app and gateway tests (P5) |
 | Architecture decisions | ADR-009 to ADR-012 |
 | Fresh `docker compose up` | migrate exits 0; allow 200, deny 403, unknown model 404, bad key 401 |
 | Compose smoke test | 21 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
-| Next session | P5 (Day 35): typed settings, shared HTTP clients, `/health/ready` |
+| Next session | P6 (Day 36): single source of truth for policy data; tests use real OPA |
 
 ## Completed milestones
 
@@ -42,6 +42,7 @@
 | 32 (P2) | One-shot `migrate` service; PostgreSQL-only evidence; development data discarded (ADR-012) | Fresh stack: 200 / 403 / 404 / 401; fail-closed on migration error (PRs #7, #8) |
 | 33 (P3) | Compose smoke test script and CI job | 18/18 checks pass (local and CI); fails against the #7 Compose file |
 | 34 (P4) | Typed settings validated at startup; shared OPA/provider clients; `/health/ready` | 163 Python tests; 21 smoke checks; bad config stops startup |
+| 35 (P5) | SQLite evidence path, backend switch and sync repository removed; in-memory test fake; README rewritten | 158 Python tests; PostgreSQL 10/10; smoke 21/21; README Quick start verified |
 ## Confirmed functional design from reported work
 
 - HTTP API uses FastAPI and Pydantic, including `/health/live` and `POST /v1/chat/completions`.
@@ -232,6 +233,25 @@ GitHub Actions status: [green on PR #N]
 Known issues: auth.py still reads its key per request (replaced in P8);
               get_evidence_store still reads the backend per request (P5 removes SQLite).
 Next task: P5 — remove the SQLite evidence path and its tests; refresh the README.
+```
+
+### Day 35 / P5 handoff
+
+```text
+Date: 2026-12-24
+Day: 35 (P5)
+Goal: One evidence code path (PostgreSQL) and a README that matches behavior.
+Implemented: removed SQLite EvidenceStore, AICP_EVIDENCE_BACKEND, the isinstance /
+             run_in_threadpool branch and the sync PostgresDecisionRepository; the
+             gateway always builds the PostgreSQL engine and refuses to start without
+             database settings; tests use tests/fakes.py InMemoryEvidenceWriter;
+             repository tests run the async repository via aiosqlite (dev only);
+             README rewritten; docs/architecture.md evidence sections updated.
+Tests passing: 158 passed, 1 skipped; PostgreSQL 10/10; Rego 12/12; smoke 21/21.
+GitHub Actions status: see PR
+Known issues: Starlette warns TestClient should use httpx2 (no effect yet);
+              policy data duplicated between Rego and model_registry.py (P6).
+Next task: P6 — one source of truth for model-access data; gateway tests use real OPA.
 ```
 
 ## Weekly review checklist
