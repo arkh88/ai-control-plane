@@ -1,9 +1,23 @@
-**Current checkpoint:** P1 (Day 31) complete; P2 (Day 32) next — see [`production-30-day-plan.md`](production-30-day-plan.md).
+**Current checkpoint:** P2 (Day 32) complete; P3 (Day 33) next — see [production-30-day-plan.md](production-30-day-plan.md).
 
 | Metric | Value |
-In the metrics table, set sessions completed to 31 / 60, remaining to 29, and Next session to P2 (Day 32): Compose migration service and historical SQLite archive.
-In the P1 handoff, replace 2026-12-[DD] with 2026-12-24 and [green on PR #1] with green (PR #1); follow-up PR fixes unsaved files.
-Optional: restore the deleted Day 22 handoff. Copy it from the old version with git show 7f734ae:docs/progress.md and paste it back above the P1 block.
+| --- | --- |
+| Development sessions completed | 31 / 60 |
+| Remaining sessions | 29 |
+| Standard Python tests | 144 passing |
+| PostgreSQL integration tests | 10 passing |
+| Rego tests | 12 passing |
+| Alembic revision | 0004_governance_decisions |
+| Active runtime evidence backend | Native async PostgreSQL |
+| Historical SQLite evidence | Preserved and backed up |
+| Allow request | HTTP 200; committed PostgreSQL evidence |
+| Denied request | HTTP 403; committed PostgreSQL evidence |
+| PostgreSQL outage | HTTP 503; zero provider calls |
+| PostgreSQL recovery | HTTP 200; evidence committed |
+| Automatic SQLite fallback | Disabled |
+| Architecture decisions | ADR-009, ADR-010 and ADR-011 |
+| Next session | P2 (Day 32): Compose migration service and historical SQLite archive |
+
 ## Completed milestones
 
 | Actual days | Work delivered | Verification reported |
@@ -99,25 +113,26 @@ Deviation from roadmap (if any):
 Next task:
 ```
 
-### Day 31 / P1 handoff
+### Day 32 / P2 handoff
 
 ```text
-Date: 2026-12-[DD]
-Day: 31 (P1)
-Goal: Repository safeguards and dependency hygiene.
-Implemented: main ruleset (PR required, CI checks required, no force-push/deletion);
-             CI triggers limited to PRs and main; runtime/dev requirements split;
-             removed unused httpx2, httpcore2, opentelemetry-api, truststore, python-dotenv;
-             pip-audit in CI; Dependabot (pip, actions, docker); Apache-2.0 LICENSE;
-             SECURITY.md with private vulnerability reporting.
-Files changed: .github/workflows/ci.yml, .github/dependabot.yml, requirements.txt,
-               requirements-dev.txt, LICENSE, SECURITY.md, README.md, docs/progress.md
-Tests passing: 144 passed, 1 skipped (fresh venv); Rego tests via CI.
-Docker checks: gateway image builds; no pytest/ruff in image; app imports in image.
-GitHub Actions status: [green on PR #1]
-Known issues: docker compose chat requests still 503 (no migration step) — P2.
-Deviation from roadmap: none.
-Next task: P2 — migrate service in Compose; archive historical SQLite evidence per ADR-010.
+Date: 2026-12-24
+Day: 32 (P2)
+Goal: Make a fresh docker compose up serve governed requests with PostgreSQL as the only evidence store.
+Implemented: one-shot migrate service (alembic upgrade head) gating gateway startup;
+             migrations included in image; SQLite evidence mount and path removed;
+             development SQLite and PostgreSQL data intentionally discarded (ADR-012);
+             .gitignore and progress table fixes from P1.
+Files changed: .gitignore, Dockerfile, compose.yaml, docs/decisions.md, docs/progress.md
+Tests passing: [N] passed, [N] skipped; Rego via CI.
+Docker checks: fresh database — migrate exit 0; allow 200, deny 403, bad key 401;
+               2 decision rows, persisted across restart; migrate re-run no-op;
+               wrong DB password — migrate exit 1, gateway not started.
+GitHub Actions status: [green on PR #N]
+Known issues: Compose stack not yet tested in CI (P3); OPA readiness not checked (P4);
+              legacy SQLite code still present until P5.
+Deviation from roadmap: ADR-010 retention clause superseded for development data.
+Next task: P3 — CI job that starts the Compose stack and asserts allow/deny/evidence.
 ```
 
 ## Weekly review checklist
