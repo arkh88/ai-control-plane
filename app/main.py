@@ -1,12 +1,13 @@
+import asyncio
 import logging
-import os
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import ApplicationIdentity, require_application
@@ -24,6 +25,7 @@ from app.governance_db import (
 from app.model_registry import MODEL_REGISTRY
 from app.policy_audit import PolicyOutcome, log_policy_event
 from app.policy_client import (
+    OPA_POLICY_VERSION_PATH,
     PolicyClientError,
     evaluate_model_access,
     get_policy_client,
@@ -33,25 +35,51 @@ from app.schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
 )
+from app.settings import load_settings
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    """Own one async database engine for this gateway worker."""
+    """Validate configuration and own shared clients for this worker."""
+
+    # Fail fast: invalid configuration stops startup instead of
+    # surfacing later as HTTP 503 responses.
+    settings = load_settings()
 
     engine = None
 
-    if os.getenv("AICP_EVIDENCE_BACKEND") == "postgres":
+    if settings.evidence_backend == "postgres":
         engine = create_async_governance_engine(database_url_from_env())
 
+    policy_client = httpx.AsyncClient(
+        base_url=settings.opa_url,
+        timeout=httpx.Timeout(settings.policy_timeout_seconds),
+        follow_redirects=False,
+        trust_env=False,
+    )
+    provider_client = httpx.AsyncClient(
+        base_url=settings.provider_url,
+        timeout=httpx.Timeout(settings.provider_timeout_seconds),
+        follow_redirects=False,
+        trust_env=False,
+    )
+
+    application.state.settings = settings
     application.state.governance_async_engine = engine
+    application.state.policy_client = policy_client
+    application.state.provider_client = provider_client
 
     try:
         yield
     finally:
+        application.state.provider_client = None
+        application.state.policy_client = None
         application.state.governance_async_engine = None
+
+        await provider_client.aclose()
+        await policy_client.aclose()
 
         if engine is not None:
             await engine.dispose()
@@ -95,6 +123,85 @@ async def health_live() -> HealthResponse:
         status="ok",
         service="ai-control-plane",
         version=app.version,
+    )
+
+
+READINESS_TIMEOUT_SECONDS = 2.0
+
+
+class ReadinessResponse(BaseModel):
+    status: Literal["ready", "not_ready"]
+    checks: dict[str, Literal["ok", "unavailable"]]
+
+
+async def _database_ready(request: Request) -> bool:
+    """Evidence can be written only if the migrated table is reachable."""
+
+    engine = getattr(request.app.state, "governance_async_engine", None)
+
+    if engine is None:
+        return False
+
+    async def probe() -> None:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1 FROM decisions LIMIT 1"))
+
+    try:
+        await asyncio.wait_for(probe(), READINESS_TIMEOUT_SECONDS)
+    except Exception:
+        logger.warning("Readiness check failed: database")
+        return False
+
+    return True
+
+
+async def _policy_ready(request: Request) -> bool:
+    """OPA is ready only if the expected policy package is loaded."""
+
+    client = getattr(request.app.state, "policy_client", None)
+
+    if client is None:
+        return False
+
+    try:
+        response = await client.get(
+            OPA_POLICY_VERSION_PATH,
+            timeout=READINESS_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        version = response.json().get("result")
+    except Exception:
+        logger.warning("Readiness check failed: policy")
+        return False
+
+    return isinstance(version, str) and bool(version)
+
+
+@app.get(
+    "/health/ready",
+    response_model=ReadinessResponse,
+    tags=["Health"],
+    responses={503: {"description": "A required dependency is unavailable"}},
+)
+async def health_ready(request: Request, response: Response) -> ReadinessResponse:
+    """Check that evidence storage and policy evaluation are usable."""
+
+    database_ok, policy_ok = await asyncio.gather(
+        _database_ready(request),
+        _policy_ready(request),
+    )
+    checks = {
+        "database": "ok" if database_ok else "unavailable",
+        "policy": "ok" if policy_ok else "unavailable",
+    }
+    ready = database_ok and policy_ok
+
+    if not ready:
+        response.status_code = 503
+
+    return ReadinessResponse(
+        status="ready" if ready else "not_ready",
+        checks=checks,
     )
 
 

@@ -1,5 +1,6 @@
 """Shared pytest fixtures for gateway integration tests."""
 
+import hashlib
 import json
 
 import httpx
@@ -18,7 +19,23 @@ from app.provider_client import get_provider_client
 
 
 @pytest.fixture(autouse=True)
-def use_mock_provider(tmp_path):
+def gateway_settings(monkeypatch):
+    """Provide valid startup configuration for tests that run the lifespan.
+
+    Individual tests may override or delete these variables to exercise
+    fail-closed configuration handling.
+    """
+
+    monkeypatch.setenv(
+        "AICP_API_KEY_SHA256",
+        hashlib.sha256(b"pytest-default-key").hexdigest(),
+    )
+    monkeypatch.setenv("AICP_APP_ID", "test-app")
+    monkeypatch.setenv("AICP_EVIDENCE_BACKEND", "sqlite")
+
+
+@pytest.fixture(autouse=True)
+def use_mock_provider(tmp_path, gateway_settings):
     """Keep gateway tests independent of Docker networking."""
 
     async def override_provider_client():

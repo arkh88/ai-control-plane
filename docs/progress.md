@@ -1,10 +1,10 @@
-**Current checkpoint:** P3 (Day 33) complete; P4 (Day 34) next — see [production-30-day-plan.md](production-30-day-plan.md).
+**Current checkpoint:** Top line: P4 (Day 34) complete; P5 (Day 35) next — see [production-30-day-plan.md](production-30-day-plan.md).
 
 | Metric | Value |
 | --- | --- |
-| Development sessions completed | 33 / 60 |
-| Remaining sessions | 27 |
-| Standard Python tests | 144 passing |
+| Development sessions completed | 34 / 60 |
+| Remaining sessions | 26 |
+| Standard Python tests | 163 passing |
 | PostgreSQL integration tests | 10 passing |
 | Rego tests | 12 passing |
 | Alembic revision | 0004_governance_decisions |
@@ -17,8 +17,8 @@
 | Automatic SQLite fallback | Disabled; SQLite mount removed from Compose |
 | Architecture decisions | ADR-009 to ADR-012 |
 | Fresh `docker compose up` | migrate exits 0; allow 200, deny 403, unknown model 404, bad key 401 |
-| Compose smoke test | 18 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
-| Next session | P4 (Day 34): typed settings, shared HTTP clients, `/health/ready` |
+| Compose smoke test | 21 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
+| Next session | P5 (Day 35): typed settings, shared HTTP clients, `/health/ready` |
 
 ## Completed milestones
 
@@ -41,7 +41,7 @@
 | 31 (P1) | Branch ruleset, CI triggers, runtime/dev dependency split, pip-audit, Dependabot, LICENSE, SECURITY.md | CI green (PRs #1, #5) |
 | 32 (P2) | One-shot `migrate` service; PostgreSQL-only evidence; development data discarded (ADR-012) | Fresh stack: 200 / 403 / 404 / 401; fail-closed on migration error (PRs #7, #8) |
 | 33 (P3) | Compose smoke test script and CI job | 18/18 checks pass (local and CI); fails against the #7 Compose file |
-
+| 34 (P4) | Typed settings validated at startup; shared OPA/provider clients; `/health/ready` | 163 Python tests; 21 smoke checks; bad config stops startup |
 ## Confirmed functional design from reported work
 
 - HTTP API uses FastAPI and Pydantic, including `/health/live` and `POST /v1/chat/completions`.
@@ -210,6 +210,28 @@ GitHub Actions status: green on PR #10 (test, PostgreSQL migration verification,
 Follow-up: add "Compose smoke test" to the main ruleset's required checks.
 Known issues: OPA readiness not checked (P4); legacy SQLite code until P5.
 Next task: P4 — typed settings validated at startup, lifespan HTTP clients, /health/ready.
+```
+
+### Day 34 / P4 handoff
+
+```text
+Date: [today]
+Day: 34 (P4)
+Goal: Fail fast on bad configuration, reuse HTTP clients, and expose real readiness.
+Implemented: app/settings.py (pydantic-settings; errors name variables, never values);
+             lifespan validates settings and owns one OPA and one provider client;
+             /health/ready checks the decisions table and the loaded OPA policy (2 s each,
+             503 + "unavailable" on failure, no error details); smoke test readiness checks.
+Files changed: requirements.txt, app/settings.py, app/main.py, app/policy_client.py,
+               app/provider_client.py, tests/conftest.py, tests/test_settings.py,
+               tests/test_readiness.py, scripts/compose_smoke_test.sh, docs/progress.md
+Tests passing: 163 passed, 1 skipped; PostgreSQL 10/10; Rego 12/12; smoke 21/21.
+Docker checks: /health/ready 200 healthy, 503 with OPA or PostgreSQL stopped;
+               invalid AICP_API_KEY_SHA256 -> "Application startup failed", value not logged.
+GitHub Actions status: [green on PR #N]
+Known issues: auth.py still reads its key per request (replaced in P8);
+              get_evidence_store still reads the backend per request (P5 removes SQLite).
+Next task: P5 — remove the SQLite evidence path and its tests; refresh the README.
 ```
 
 ## Weekly review checklist

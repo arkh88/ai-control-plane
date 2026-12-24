@@ -64,6 +64,9 @@ sql() { compose exec -T postgres psql -U aicp -d aicp -tAc "$1"; }
 exit_code() { docker inspect -f '{{.State.ExitCode}}' "$(compose ps -aq "$1")"; }
 
 running() { docker inspect -f '{{.State.Running}}' "$(compose ps -aq "$1")" 2>/dev/null || echo false; }
+ready_status() {
+  curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE_URL/health/ready" || true
+}
 
 wait_for_gateway() {
   for _ in $(seq 1 60); do
@@ -86,7 +89,7 @@ compose up -d --no-build --quiet-pull >/dev/null 2>&1 || true
 if wait_for_gateway; then pass "gateway is live"; else fail "gateway did not become live"; exit 1; fi
 expect "migrate service exit code" 0 "$(exit_code migrate)"
 expect "schema at latest revision" "0004_governance_decisions" "$(sql 'SELECT version_num FROM alembic_version;')"
-
+expect "readiness with all dependencies up" 200 "$(ready_status)"
 echo "== 2. Governed requests =="
 expect "allowed model returns 200" 200 "$(chat "$API_KEY" local-small)"
 expect "unauthorized model returns 403" 403 "$(chat "$API_KEY" restricted-small)"
@@ -103,6 +106,7 @@ expect "policy version recorded" 3 "$(sql "SELECT COUNT(*) FROM decisions WHERE 
 echo "== 4. Database outage fails closed, then recovers =="
 compose stop postgres >/dev/null 2>&1
 expect "allowed model with database down returns 503" 503 "$(chat "$API_KEY" local-small)"
+expect "readiness with database down" 503 "$(ready_status)"
 compose start postgres >/dev/null 2>&1
 recovered=""
 for _ in $(seq 1 30); do
@@ -111,7 +115,7 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 expect "allowed model after recovery returns 200" 200 "$recovered"
-
+expect "readiness after recovery" 200 "$(ready_status)"
 echo "== 5. Restart keeps evidence; migrations are idempotent =="
 before="$(sql 'SELECT COUNT(*) FROM decisions;')"
 compose down >/dev/null 2>&1
