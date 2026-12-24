@@ -1,9 +1,9 @@
-**Current checkpoint:** P2 (Day 32) complete; P3 (Day 33) next — see [production-30-day-plan.md](production-30-day-plan.md).
+**Current checkpoint:** P3 (Day 33) complete; P4 (Day 34) next — see [production-30-day-plan.md](production-30-day-plan.md).
 
 | Metric | Value |
 | --- | --- |
-| Development sessions completed | 32 / 60 |
-| Remaining sessions | 28 |
+| Development sessions completed | 33 / 60 |
+| Remaining sessions | 27 |
 | Standard Python tests | 144 passing |
 | PostgreSQL integration tests | 10 passing |
 | Rego tests | 12 passing |
@@ -17,7 +17,8 @@
 | Automatic SQLite fallback | Disabled; SQLite mount removed from Compose |
 | Architecture decisions | ADR-009 to ADR-012 |
 | Fresh `docker compose up` | migrate exits 0; allow 200, deny 403, unknown model 404, bad key 401 |
-| Next session | P3 (Day 33): Compose smoke test in CI |
+| Compose smoke test | 19 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
+| Next session | P4 (Day 34): typed settings, shared HTTP clients, `/health/ready` |
 
 ## Completed milestones
 
@@ -39,6 +40,7 @@
 | 29–30 | Native async PostgreSQL evidence; cutover from SQLite (ADR-009, ADR-010) | **144 Python + 10 PostgreSQL + 12 Rego**; outage and recovery verified |
 | 31 (P1) | Branch ruleset, CI triggers, runtime/dev dependency split, pip-audit, Dependabot, LICENSE, SECURITY.md | CI green (PRs #1, #5) |
 | 32 (P2) | One-shot `migrate` service; PostgreSQL-only evidence; development data discarded (ADR-012) | Fresh stack: 200 / 403 / 404 / 401; fail-closed on migration error (PRs #7, #8) |
+| 33 (P3) | Compose smoke test script and CI job | 19/19 checks pass; fails against the #7 Compose file |
 
 ## Confirmed functional design from reported work
 
@@ -186,6 +188,28 @@ Known issues: Compose stack not yet tested in CI (P3); OPA readiness not checked
               TestClient should use httpx2 (review in P5).
 Deviation from roadmap: ADR-010 retention clause superseded for development data.
 Next task: P3 — CI job that starts the Compose stack and asserts allow/deny/evidence.
+```
+
+### Day 33 / P3 handoff
+
+```text
+Date: 2026-12-24
+Day: 33 (P3)
+Goal: Fail CI automatically when the Compose stack is broken.
+Implemented: scripts/compose_smoke_test.sh (own project name, throwaway credentials,
+             always tears down) and a "Compose smoke test" CI job; README section.
+Checks (19): migrate exit 0 and schema at 0004; allow 200, deny 403, unknown 404,
+             bad key 401; 3 evidence rows with reasons and policy version;
+             database stopped -> 503, restarted -> 200; evidence kept across restart;
+             migrate re-run succeeds; wrong DB password -> migrate exit 1, gateway down.
+Negative test: against the PR #7 compose.yaml (no migrate service) the script fails
+               (503s, no schema), proving it would have blocked that merge.
+Files changed: scripts/compose_smoke_test.sh, .github/workflows/ci.yml, README.md,
+               docs/progress.md
+GitHub Actions status: [fill in after PR]
+Follow-up: add "Compose smoke test" to the main ruleset's required checks.
+Known issues: OPA readiness not checked (P4); legacy SQLite code until P5.
+Next task: P4 — typed settings validated at startup, lifespan HTTP clients, /health/ready.
 ```
 
 ## Weekly review checklist
