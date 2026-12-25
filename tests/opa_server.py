@@ -20,7 +20,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-POLICIES_DIR = Path(__file__).resolve().parents[1] / "policies"
+ROOT = Path(__file__).resolve().parents[1]
+POLICIES_DIR = ROOT / "policies"
+# OPA API access policy, as in Compose: the gateway must work with it.
+SYSTEM_AUTHZ_DIR = ROOT / "opa"
 READY_PATH = "/v1/data/aicp/authz/policy_version"
 
 
@@ -60,7 +63,9 @@ class OPAServer:
                 "--server",
                 f"--addr={url.removeprefix('http://')}",
                 "--log-level=error",
+                "--authorization=basic",
                 str(POLICIES_DIR),
+                str(SYSTEM_AUTHZ_DIR),
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,

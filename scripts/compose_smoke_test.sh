@@ -98,6 +98,21 @@ baked = json.load(open("/app/policies/data.json"))["aicp"]["model_access"]
 print("same" if served == baked else "different")
 ' 2>/dev/null || echo "error")
 expect "gateway and OPA share policy data" same "$data_match"
+# Nothing on the Compose network may rewrite OPA policy or data (threat T3).
+opa_write=$(compose exec -T gateway python -c '
+import urllib.request, urllib.error
+req = urllib.request.Request(
+    "http://opa:8181/v1/data/aicp/model_access/applications/demo-app",
+    data=b"{\"models\": [\"restricted-small\"]}",
+    method="PUT",
+    headers={"Content-Type": "application/json"},
+)
+try:
+    print(urllib.request.urlopen(req, timeout=3).status)
+except urllib.error.HTTPError as exc:
+    print(exc.code)
+' 2>/dev/null || echo "error")
+expect "OPA refuses runtime data writes" 401 "$opa_write"
 echo "== 2. Governed requests =="
 expect "allowed model returns 200" 200 "$(chat "$API_KEY" local-small)"
 expect "unauthorized model returns 403" 403 "$(chat "$API_KEY" restricted-small)"
