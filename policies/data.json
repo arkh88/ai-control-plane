@@ -1,0 +1,15 @@
+{
+  "aicp": {
+    "model_access": {
+      "models": {
+        "local-small": { "provider": "mock-provider" },
+        "restricted-small": { "provider": "mock-provider" }
+      },
+      "applications": {
+        "demo-app": { "models": ["local-small"] },
+        "test-app": { "models": ["local-small"] },
+        "finance-assistant": { "models": ["local-small", "restricted-small"] }
+      }
+    }
+  }
+}

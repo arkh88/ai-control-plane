@@ -2,22 +2,18 @@ package aicp.authz
 
 import rego.v1
 
+# Access data lives in policies/data.json: the single source of truth,
+# also read by the gateway's route table (app/model_registry.py).
+model_access := data.aicp.model_access
+
 # Registered logical model identifiers.
-registered_models := {
-    "local-small",
-    "restricted-small",
+registered_models := {model_id | some model_id, _ in model_access.models}
+
+# Application identifier -> set of approved model identifiers.
+application_models := {app_id: {model_id | some model_id in app.models} |
+    some app_id, app in model_access.applications
 }
 
-# Temporary static access policy.
-# Later this configuration will be externalized.
-application_models := {
-    "demo-app": {"local-small"},
-    "test-app": {"local-small"},
-    "finance-assistant": {
-        "local-small",
-        "restricted-small",
-    },
-}
 
 # Security rule: deny unless explicitly allowed.
 default allow := false
