@@ -26,6 +26,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install -r requirements-dev.txt
+      
+      - name: Install pinned OPA (gateway tests use the real policy)
+        run: sudo scripts/install_opa.sh
       - name: Audit runtime dependencies
         run: pip-audit -r requirements.txt --strict
 
@@ -38,12 +41,7 @@ jobs:
       - name: Run tests
         run: python -m pytest -v
       - name: Test OPA policies
-        run: |
-          docker run --rm \
-            -v "$PWD/policies:/policies:ro" \
-            -v "$PWD/policy_tests:/policy_tests:ro" \
-            openpolicyagent/opa:1.21.4 \
-            test --fail-on-empty -v /policies /policy_tests
+        run: opa test --fail-on-empty -v policies policy_tests
 
   postgres-schema:
     name: PostgreSQL migration verification
@@ -76,6 +74,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install -r requirements-dev.txt
+      
+      - name: Install pinned OPA (gateway tests use the real policy)
+        run: sudo scripts/install_opa.sh
 
       - name: Verify migrations and PostgreSQL schema
         env:

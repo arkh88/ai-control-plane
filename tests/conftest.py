@@ -1,21 +1,17 @@
 """Shared pytest fixtures for gateway integration tests."""
 
 import hashlib
-import json
 import os
 
 import httpx
 import pytest
 from fakes import InMemoryEvidenceWriter
+from opa_server import OPAServer
 
 from app.auth import ApplicationIdentity, require_application
 from app.evidence import get_evidence_store
 from app.main import app as gateway_app
 from app.mock_provider import app as mock_app
-from app.model_registry import (
-    APPLICATION_MODELS,
-    MODEL_REGISTRY,
-)
 from app.policy_client import get_policy_client
 from app.provider_client import get_provider_client
 
@@ -47,6 +43,15 @@ def gateway_settings(monkeypatch):
             monkeypatch.setenv(name, value)
 
 
+@pytest.fixture(scope="session")
+def opa_server():
+    """One real OPA for the whole test run, started on first use."""
+
+    server = OPAServer()
+    yield server
+    server.stop()
+
+
 @pytest.fixture
 def evidence():
     """The in-memory evidence store used by every gateway test."""
@@ -55,7 +60,7 @@ def evidence():
 
 
 @pytest.fixture(autouse=True)
-def use_mock_provider(gateway_settings, evidence):
+def use_mock_provider(gateway_settings, evidence, opa_server):
     """Keep gateway tests independent of Docker networking."""
 
     async def override_provider_client():
@@ -73,40 +78,11 @@ def use_mock_provider(gateway_settings, evidence):
             application_id="test-app",
         )
 
-    def opa_handler(request):
-        """Simulate our existing Rego allowlist in tests."""
-
-        payload = json.loads(request.content)
-        policy_input = payload["input"]
-
-        app_id = policy_input.get("application_id")
-        model_id = policy_input.get("model_id")
-
-        if model_id not in MODEL_REGISTRY:
-            reason = "MODEL_NOT_REGISTERED"
-        elif app_id not in APPLICATION_MODELS:
-            reason = "UNKNOWN_APPLICATION"
-        elif model_id not in APPLICATION_MODELS[app_id]:
-            reason = "MODEL_NOT_ALLOWED"
-        else:
-            reason = "ALLOW"
-
-        return httpx.Response(
-            200,
-            json={
-                "result": {
-                    "allow": reason == "ALLOW",
-                    "reason": reason,
-                }
-            },
-        )
-
     async def override_policy_client():
-        transport = httpx.MockTransport(opa_handler)
-
+        # Real OPA with the real policy and policies/data.json.
         async with httpx.AsyncClient(
-            transport=transport,
-            base_url="http://opa:8181",
+            base_url=opa_server.url,
+            timeout=httpx.Timeout(2.0),
             trust_env=False,
         ) as client:
             yield client

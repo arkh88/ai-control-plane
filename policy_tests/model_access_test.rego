@@ -137,3 +137,31 @@ test_denied_decision_reports_version if {
     result.allow == false
     result.policy_version == "model-access/v1"
 }
+
+
+# 13. Access follows data.json: granting a model in data allows it.
+test_access_follows_data_grant if {
+    authz.allow with input as {
+        "application_id": "demo-app",
+        "model_id": "restricted-small",
+    }
+        with data.aicp.model_access as {
+            "models": {"restricted-small": {"provider": "mock-provider"}},
+            "applications": {"demo-app": {"models": ["restricted-small"]}},
+        }
+}
+
+# 14. Removing a model from data makes it unregistered everywhere.
+test_unlisted_model_is_not_registered if {
+    result := authz.decision with input as {
+        "application_id": "finance-assistant",
+        "model_id": "restricted-small",
+    }
+        with data.aicp.model_access as {
+            "models": {"local-small": {"provider": "mock-provider"}},
+            "applications": {"finance-assistant": {"models": ["local-small"]}},
+        }
+
+    result.allow == false
+    result.reason == "MODEL_NOT_REGISTERED"
+}

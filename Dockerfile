@@ -20,6 +20,11 @@ RUN useradd --create-home --uid 10001 appuser
 # Copy application source.
 COPY --chown=appuser:appuser app/ ./app/
 
+
+# Shared policy data: the gateway route table reads it (OPA loads
+# the same file from the Compose mount).
+COPY --chown=appuser:appuser policies/data.json ./policies/data.json
+
 # Database migrations, run by the one-shot migrate service.
 COPY --chown=appuser:appuser alembic.ini ./
 COPY --chown=appuser:appuser alembic/ ./alembic/

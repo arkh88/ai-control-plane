@@ -1,12 +1,12 @@
-**Current checkpoint:** P5 (Day 35) complete; P6 (Day 36) next — see [production-30-day-plan.md](production-30-day-plan.md).
+**Current checkpoint:** P6 (Day 36) complete; P7 (Day 37) next — see [production-30-day-plan.md](production-30-day-plan.md).
 
 | Metric | Value |
 | --- | --- |
-| Development sessions completed | 35 / 60 |
-| Remaining sessions | 25 |
-| Standard Python tests | 158 passing (in-memory evidence fake; no services needed) |
+| Development sessions completed | 36 / 60 |
+| Remaining sessions | 24 |
+| Standard Python tests | 180 passing (real OPA; in-memory evidence fake) |
 | PostgreSQL integration tests | 10 passing |
-| Rego tests | 12 passing |
+| Rego tests | 14 passing |
 | Alembic revision | 0004_governance_decisions |
 | Active runtime evidence backend | Native async PostgreSQL only (SQLite code removed, P5) |
 | Historical SQLite evidence | Discarded — development data only (ADR-012) |
@@ -15,10 +15,11 @@
 | PostgreSQL outage | HTTP 503; zero provider calls |
 | PostgreSQL recovery | HTTP 200; evidence committed |
 | SQLite evidence code | Removed from app and gateway tests (P5) |
-| Architecture decisions | ADR-009 to ADR-012 |
+| Architecture decisions | ADR-009 to ADR-013 |
 | Fresh `docker compose up` | migrate exits 0; allow 200, deny 403, unknown model 404, bad key 401 |
-| Compose smoke test | 21 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
-| Next session | P6 (Day 36): single source of truth for policy data; tests use real OPA |
+| Compose smoke test | 22 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
+| Model-access data | Single source: `policies/data.json` (ADR-013) |
+| Next session | P7 (Day 37): buffer; one-page threat model v1 |
 
 ## Completed milestones
 
@@ -43,6 +44,7 @@
 | 33 (P3) | Compose smoke test script and CI job | 18/18 checks pass (local and CI); fails against the #7 Compose file |
 | 34 (P4) | Typed settings validated at startup; shared OPA/provider clients; `/health/ready` | 163 Python tests; 21 smoke checks; bad config stops startup |
 | 35 (P5) | SQLite evidence path, backend switch and sync repository removed; in-memory test fake; README rewritten | 158 Python tests; PostgreSQL 10/10; smoke 21/21; README Quick start verified |
+| 36 (P6) | `policies/data.json` single source for models, routes and grants; gateway tests use real OPA; pinned OPA in CI | 180 Python tests; Rego 14/14; PostgreSQL 10/10; smoke 22/22; edit-one-file and drift tests |
 ## Confirmed functional design from reported work
 
 - HTTP API uses FastAPI and Pydantic, including `/health/live` and `POST /v1/chat/completions`.
@@ -252,6 +254,28 @@ GitHub Actions status: see PR
 Known issues: Starlette warns TestClient should use httpx2 (no effect yet);
               policy data duplicated between Rego and model_registry.py (P6).
 Next task: P6 — one source of truth for model-access data; gateway tests use real OPA.
+```
+
+### Day 36 / P6 handoff
+
+```text
+Date: 2026-12-25
+Day: 36 (P6)
+Goal: One file controls model access everywhere; tests run the real policy.
+Implemented: policies/data.json (models, provider routes, application grants);
+             Rego reads data.aicp.model_access; app/model_registry.py loads the same
+             file with a strict schema (route table only; APPLICATION_MODELS removed);
+             image includes data.json; OPA in Compose loads the policies/ directory;
+             tests/opa_server.py starts a real OPA for gateway tests (conftest's Python
+             copy of the Rego logic removed); scripts/install_opa.sh pins OPA 1.21.4
+             with SHA-256 for CI; contract tests (12 app x model decisions vs data.json);
+             smoke check that gateway and OPA serve identical data; ADR-013.
+Tests passing: 180 passed, 1 skipped; Rego 14/14; PostgreSQL 10/10; smoke 22/22.
+Proof: granting demo-app restricted-small in data.json alone flips 2 gateway tests and
+       2 Rego tests; editing OPA's file without rebuilding fails the smoke test.
+Developer note: gateway tests now need the opa binary (macOS: brew install opa).
+Known issues: data.json is copied into the image and mounted into OPA (bundles in P11).
+Next task: P7 — buffer; one-page threat model v1.
 ```
 
 ## Weekly review checklist

@@ -117,7 +117,8 @@ services:
       - --server
       - --addr=0.0.0.0:8181
       - --log-level=info
-      - /policies/model_access.rego
+      # Policy and its data (policies/data.json) are loaded together.
+      - /policies
     
     volumes:
       - ./policies:/policies:ro
