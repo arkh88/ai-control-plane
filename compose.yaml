@@ -117,11 +117,16 @@ services:
       - --server
       - --addr=0.0.0.0:8181
       - --log-level=info
+      # Only the read endpoints in opa/system_authz.rego are allowed;
+      # runtime writes to policy or data are refused (threat T3).
+      - --authorization=basic
       # Policy and its data (policies/data.json) are loaded together.
       - /policies
-    
+      - /opa-system
+
     volumes:
       - ./policies:/policies:ro
+      - ./opa:/opa-system:ro
 
     expose:
       - "8181"
@@ -160,7 +165,7 @@ services:
     security_opt:
       - no-new-privileges:true
 
-    restart: unless-stopped  
+    restart: unless-stopped
 
 volumes:
   aicp-postgres-data:
