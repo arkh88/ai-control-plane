@@ -90,6 +90,14 @@ if wait_for_gateway; then pass "gateway is live"; else fail "gateway did not bec
 expect "migrate service exit code" 0 "$(exit_code migrate)"
 expect "schema at latest revision" "0004_governance_decisions" "$(sql 'SELECT version_num FROM alembic_version;')"
 expect "readiness with all dependencies up" 200 "$(ready_status)"
+# The gateway's route table and OPA must use the same policies/data.json.
+data_match=$(compose exec -T gateway python -c '
+import json, urllib.request
+served = json.load(urllib.request.urlopen("http://opa:8181/v1/data/aicp/model_access", timeout=3))["result"]
+baked = json.load(open("/app/policies/data.json"))["aicp"]["model_access"]
+print("same" if served == baked else "different")
+' 2>/dev/null || echo "error")
+expect "gateway and OPA share policy data" same "$data_match"
 echo "== 2. Governed requests =="
 expect "allowed model returns 200" 200 "$(chat "$API_KEY" local-small)"
 expect "unauthorized model returns 403" 403 "$(chat "$API_KEY" restricted-small)"
