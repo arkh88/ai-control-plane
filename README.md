@@ -29,7 +29,7 @@ control IDs. Prompt content and credentials are never stored.
 | --- | --- |
 | `gateway` | FastAPI app: authentication, policy check, evidence, routing (port 8000, localhost only) |
 | `migrate` | One-shot Alembic job; the gateway starts only after it succeeds |
-| `opa` | Open Policy Agent serving `policies/model_access.rego` |
+| `opa` | Open Policy Agent serving `policies/model_access.rego` with `policies/data.json` |
 | `postgres` | PostgreSQL 17: the only evidence store |
 | `mock-provider` | Deterministic test model; no GPU or external API |
 
@@ -111,6 +111,28 @@ Every response carries an `X-Request-ID` header. That ID is also stored in the d
 | `502` / `504` | Provider error or timeout (the allow evidence is already committed) |
 | `503` | Policy, evidence or route unavailable: failed closed, provider not called |
 
+## Changing model access
+
+`policies/data.json` is the **single source of truth** for:
+- registered models
+- their provider route
+- which application may use which model
+
+OPA loads it as policy data and makes every decision. The gateway reads the
+same file only to route approved models. An invalid file (for example an
+application granted an unregistered model, or an unknown provider) stops the
+gateway from starting.
+
+```json
+"applications": {
+  "demo-app": { "models": ["local-small"] }
+}
+```
+
+After editing it, run `opa test -v policies policy_tests` and `python -m pytest -q`,
+then rebuild with `docker compose up --build -d`. The image carries a copy of the
+file, and the smoke test fails if the gateway's copy and OPA's differ.
+
 ## Configuration
 
 The gateway validates its configuration at startup and refuses to start when
@@ -142,13 +164,15 @@ installs. `requirements-dev.txt` adds test, lint and audit tools.
 | Check | Command |
 | --- | --- |
 | Lint and format | `ruff check app tests alembic && ruff format --check app tests alembic` |
-| Unit and gateway tests (no services needed) | `python -m pytest -q` |
+| Unit and gateway tests (needs the `opa` binary) | `python -m pytest -q` |
 | Dependency audit | `pip-audit -r requirements.txt --strict` |
-| Rego policy tests | `docker run --rm -v "$PWD:/work" -w /work openpolicyagent/opa:1.21.4 test policies policy_tests -v` |
+| Rego policy tests | `opa test -v policies policy_tests` |
 | End-to-end Compose smoke test | `docker compose down && scripts/compose_smoke_test.sh` |
 
-The **unit tests** use an in-memory evidence store and mocked OPA and provider,
-so they need no Docker. **PostgreSQL integration tests**
+The **gateway tests** run against a **real OPA** that loads `policies/`, so they
+need the `opa` binary: `brew install opa` on macOS, or `sudo scripts/install_opa.sh`
+on Linux (the same pinned, checksum-verified version CI uses). They use an
+in-memory evidence store and a mock provider, so they need no Docker. **PostgreSQL integration tests**
 (`tests/test_postgres_schema.py`) run in CI against a disposable database.
 
 The **Compose smoke test** starts the whole stack on a fresh, throwaway
@@ -169,8 +193,6 @@ Contributions go through a pull request with green checks.
 
 - **One application identity**, configured by environment variable. Revocable,
   database-backed API keys are planned.
-- **Policy data is duplicated** between `policies/model_access.rego` and
-  `app/model_registry.py`. A single source is planned.
 - **Evidence is not yet tamper-evident.** A hash chain, insert-only database
   role and offline verification are planned.
 - **Only the mock provider** is supported. No TLS termination, rate limiting,

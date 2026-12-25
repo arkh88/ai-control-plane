@@ -28,6 +28,7 @@
 | ADR-010 | Use PostgreSQL as the authoritative store for new runtime evidence | Implemented after Day 30 verification | Retention of development data superseded by ADR-012 |
 | ADR-011 | Re-scope sessions 31–60 to a production-ready single-organization MVP | Approved — active plan | Follow [`production-30-day-plan.md`](production-30-day-plan.md); classification deferred to v0.2 |
 | ADR-012 | One-shot migration service; PostgreSQL is the sole evidence store; development data discarded | Implemented (P2) | Compose smoke test in CI (P3) |
+| ADR-013 | `policies/data.json` is the single source of truth for model access; tests use real OPA | Implemented (P6) | Signed OPA bundles (P11); database-backed applications (P8) |
 
 ---
 
@@ -337,6 +338,45 @@ is kept in [`evidence-archive.md`](evidence-archive.md); the file itself no long
 
 ### Limitations
 
-- The legacy SQLite code path remains in the codebase until P5 removes it.
+- The legacy SQLite code path remained in the codebase until P5 removed it.
 - Migrations and the application share one database role until P17 separates them.
 - Destructive migrations still require manual review before merge.
+
+---
+
+## ADR-013 — `policies/data.json` as the Single Source of Truth for Model Access
+
+**Recorded:** 2026-12-25
+**Status:** Implemented (P6 / Day 36)
+
+### Context
+
+Model-access data was written three times: as sets inside `model_access.rego`,
+as `MODEL_REGISTRY` / `APPLICATION_MODELS` in `app/model_registry.py`, and as a
+Python re-implementation of the Rego logic in `tests/conftest.py`. They could drift
+silently, and gateway tests never ran the real policy.
+
+### Decision
+
+- `policies/data.json` (`data.aicp.model_access`) holds registered models, their
+  provider and per-application model grants.
+- OPA loads the whole `policies/` directory, so the Rego rules read the data
+  instead of embedding it. Rego keeps the logic only.
+- The gateway loads the same file through a strict Pydantic schema (unknown
+  fields, unknown providers and grants of unregistered models are rejected) and
+  uses it only for its route table. `APPLICATION_MODELS` and the unused
+  `authorize_model_access` were removed. **OPA remains the only authority for
+  access decisions.**
+- Gateway tests run against a real OPA server started from `policies/`
+  (`tests/opa_server.py`). CI installs a pinned, SHA-256-verified OPA binary
+  (`scripts/install_opa.sh`) whose version matches the Compose image.
+- Contract tests compare every application × model decision from real OPA with
+  what `data.json` implies. The Compose smoke test checks that the gateway's copy
+  of the file equals the data OPA is serving.
+
+### Limitations
+
+- The image carries a copy of `data.json` while OPA reads the mounted file;
+  editing without rebuilding is caught by the smoke test, not prevented.
+  Signed policy bundles (P11) replace the mount.
+- Applications and keys are still configured outside the database (P8).
