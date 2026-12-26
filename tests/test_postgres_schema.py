@@ -14,10 +14,20 @@ from alembic.runtime.migration import MigrationContext
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, insert, inspect, select, text, update
+from sqlalchemy.exc import IntegrityError
 
 from alembic import command
+from app.admin_auth import DatabaseAdminCredentialStore
 from app.async_decision_repository import AsyncDecisionRepository
-from app.cli import issue_key, list_keys, revoke_key, rotate_key, seed
+from app.cli import (
+    issue_admin_key,
+    issue_key,
+    list_keys,
+    revoke_admin_key,
+    revoke_key,
+    rotate_key,
+    seed,
+)
 from app.credentials import DatabaseCredentialStore
 from app.evidence import EvidenceRecord, get_evidence_store
 from app.governance_db import (
@@ -26,6 +36,7 @@ from app.governance_db import (
     database_url_from_env,
 )
 from app.governance_models import (
+    AdminCredential,
     ApiCredential,
     Application,
     Base,
@@ -49,7 +60,7 @@ if os.getenv("AICP_POSTGRES_TESTS") != "1":
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "0006_credential_revoked_at"
+HEAD = "0007_admin_credentials"
 
 
 @pytest.fixture(scope="module")
@@ -93,6 +104,7 @@ def test_postgres_migration_applies(postgres_engine):
         "policy_versions",
         "policy_control_mappings",
         "decisions",
+        "admin_credentials",
     }
 
     with postgres_engine.connect() as connection:
@@ -735,3 +747,41 @@ def test_postgres_operator_commands_round_trip(postgres_engine):
             connection.execute(delete(ApiCredential))
             connection.execute(delete(Application))
             connection.execute(delete(Model))
+
+
+def test_postgres_admin_credentials_round_trip(postgres_engine):
+    """P10: administrator keys live in their own table with a role check."""
+
+    issued = issue_admin_key(postgres_engine, "ci-admin", role="auditor")
+
+    async def read():
+        engine = create_async_governance_engine(database_url_from_env())
+        try:
+            return await DatabaseAdminCredentialStore(engine).get(issued.credential_id)
+        finally:
+            await engine.dispose()
+
+    try:
+        stored = asyncio.run(read())
+        assert (stored.name, stored.role) == ("ci-admin", "auditor")
+        assert stored.key_sha256 == issued.key_sha256
+        assert stored.usable_at(datetime.now(UTC))
+
+        # The database itself refuses an unknown role.
+        with pytest.raises(IntegrityError):
+            with postgres_engine.begin() as connection:
+                connection.execute(
+                    insert(AdminCredential).values(
+                        credential_id="0123456789abcdef",
+                        name="mallory",
+                        role="root",
+                        key_sha256="c" * 64,
+                    )
+                )
+
+        assert revoke_admin_key(postgres_engine, issued.credential_id) is True
+        assert not asyncio.run(read()).usable_at(datetime.now(UTC))
+
+    finally:
+        with postgres_engine.begin() as connection:
+            connection.execute(delete(AdminCredential))

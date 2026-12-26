@@ -13,6 +13,9 @@ Commands:
     deactivate-application <application_id>
     activate-application <application_id>
     seed
+    issue-admin-key <name> --role admin|auditor [--expires-in-days N]
+    revoke-admin-key <credential_id>
+    list-admin-keys
 
 New API keys are printed once, alone on standard output, so that
 ``API_KEY=$(...)`` captures them. Only their SHA-256 digest is stored.
@@ -20,16 +23,18 @@ Messages go to standard error. Exit codes: 0 done, 2 refused.
 """
 
 import argparse
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Connection, Engine, select
 from sqlalchemy.orm import Session
 
+from app.admin_auth import ADMIN_KEY_PREFIX, ROLES
 from app.credentials import IssuedKey, generate_api_key, utc_now
 from app.governance_db import create_governance_engine, database_url_from_env
-from app.governance_models import ApiCredential, Application, Model
+from app.governance_models import AdminCredential, ApiCredential, Application, Model
 from app.model_registry import MODEL_ACCESS_DATA
 
 
@@ -90,7 +95,7 @@ def _get_credential(session: Session, credential_id: str) -> ApiCredential:
 
 
 def issue_key(
-    engine: Engine,
+    engine: Engine | Connection,
     application_id: str,
     *,
     expires_in_days: int | None = None,
@@ -136,7 +141,7 @@ def issue_key(
 
 
 def revoke_key(
-    engine: Engine,
+    engine: Engine | Connection,
     credential_id: str,
     *,
     now: datetime | None = None,
@@ -156,7 +161,7 @@ def revoke_key(
 
 
 def rotate_key(
-    engine: Engine,
+    engine: Engine | Connection,
     credential_id: str,
     *,
     grace_hours: int = 0,
@@ -210,7 +215,7 @@ def rotate_key(
 
 
 def list_keys(
-    engine: Engine,
+    engine: Engine | Connection,
     *,
     application_id: str | None = None,
     now: datetime | None = None,
@@ -237,7 +242,9 @@ def list_keys(
         ]
 
 
-def set_application_active(engine: Engine, application_id: str, active: bool) -> None:
+def set_application_active(
+    engine: Engine | Connection, application_id: str, active: bool
+) -> None:
     """Turn every key of an application off (or back on) at once."""
 
     if active and application_id not in MODEL_ACCESS_DATA.applications:
@@ -252,7 +259,7 @@ def set_application_active(engine: Engine, application_id: str, active: bool) ->
         application.is_active = active
 
 
-def seed(engine: Engine) -> SeedReport:
+def seed(engine: Engine | Connection) -> SeedReport:
     """Make the applications and models tables match policies/data.json.
 
     Adds what is missing and deactivates what was removed. It never deletes
@@ -305,6 +312,101 @@ def seed(engine: Engine) -> SeedReport:
     return report
 
 
+ADMIN_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")
+
+
+@dataclass(frozen=True)
+class AdminKeyInfo:
+    credential_id: str
+    name: str
+    role: str
+    status: str
+    created_at: datetime
+    expires_at: datetime | None
+
+
+def _admin_status(credential: AdminCredential, now: datetime) -> str:
+    if not credential.is_active:
+        return "revoked"
+    expires_at = _aware(credential.expires_at)
+    if expires_at is not None and expires_at <= now:
+        return "expired"
+    return "active"
+
+
+def issue_admin_key(
+    engine: Engine | Connection,
+    name: str,
+    *,
+    role: str,
+    expires_in_days: int | None = None,
+    now: datetime | None = None,
+) -> IssuedKey:
+    """Create an administrator key. Running this needs container access:
+    that is the bootstrap trust anchor (threat boundary B4)."""
+
+    now = now or utc_now()
+
+    if not ADMIN_NAME_PATTERN.fullmatch(name):
+        raise CommandError("Name must be 1-64 letters, digits, '.', '_', '@' or '-'.")
+    if role not in ROLES:
+        raise CommandError(f"Role must be one of: {', '.join(ROLES)}.")
+
+    expires_at = _expiry(expires_in_days, now)
+    issued = generate_api_key(ADMIN_KEY_PREFIX)
+
+    with Session(engine) as session, session.begin():
+        session.add(
+            AdminCredential(
+                credential_id=issued.credential_id,
+                name=name,
+                role=role,
+                key_sha256=issued.key_sha256,
+                expires_at=expires_at,
+            )
+        )
+
+    return issued
+
+
+def revoke_admin_key(
+    engine: Engine | Connection,
+    credential_id: str,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    with Session(engine) as session, session.begin():
+        credential = session.get(AdminCredential, credential_id)
+        if credential is None:
+            raise CommandError(f"Administrator credential {credential_id!r} not found.")
+        if not credential.is_active:
+            return False
+        credential.is_active = False
+        credential.revoked_at = now or utc_now()
+    return True
+
+
+def list_admin_keys(
+    engine: Engine | Connection,
+    *,
+    now: datetime | None = None,
+) -> list[AdminKeyInfo]:
+    now = now or utc_now()
+    query = select(AdminCredential).order_by(AdminCredential.created_at)
+    with Session(engine) as session:
+        return [
+            AdminKeyInfo(
+                credential_id=c.credential_id,
+                name=c.name,
+                role=c.role,
+                status=_admin_status(c, now),
+                created_at=_aware(c.created_at),
+                expires_at=_aware(c.expires_at),
+            )
+            for c in session.scalars(query)
+        ]
+
+
 def _format_time(value: datetime | None) -> str:
     return "-" if value is None else value.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
 
@@ -339,6 +441,20 @@ def _parser() -> argparse.ArgumentParser:
     activate.add_argument("application_id")
 
     commands.add_parser("seed", help="Sync applications and models from data.json.")
+
+    admin_issue = commands.add_parser(
+        "issue-admin-key", help="Issue an administrator key."
+    )
+    admin_issue.add_argument("name")
+    admin_issue.add_argument("--role", choices=ROLES, required=True)
+    admin_issue.add_argument("--expires-in-days", type=int, default=None)
+
+    admin_revoke = commands.add_parser(
+        "revoke-admin-key", help="Revoke an administrator key now."
+    )
+    admin_revoke.add_argument("credential_id")
+
+    commands.add_parser("list-admin-keys", help="List administrator keys.")
 
     return parser
 
@@ -394,6 +510,30 @@ def _run(engine: Engine, args: argparse.Namespace) -> None:
         set_application_active(engine, args.application_id, active)
         state = "activated" if active else "deactivated: all its keys now return 401"
         info(f"Application {args.application_id} {state}.")
+
+    elif args.command == "issue-admin-key":
+        issued = issue_admin_key(
+            engine, args.name, role=args.role, expires_in_days=args.expires_in_days
+        )
+        info(
+            f"Issued {args.role} key {issued.credential_id} for {args.name}. "
+            "Store the key now; it is not shown again."
+        )
+        print(issued.api_key)
+
+    elif args.command == "revoke-admin-key":
+        if revoke_admin_key(engine, args.credential_id):
+            info(f"Revoked administrator credential {args.credential_id}.")
+        else:
+            info(f"Administrator credential {args.credential_id} was already revoked.")
+
+    elif args.command == "list-admin-keys":
+        print("CREDENTIAL_ID\tNAME\tROLE\tSTATUS\tCREATED\tEXPIRES")
+        for key in list_admin_keys(engine):
+            print(
+                f"{key.credential_id}\t{key.name}\t{key.role}\t{key.status}\t"
+                f"{_format_time(key.created_at)}\t{_format_time(key.expires_at)}"
+            )
 
     elif args.command == "seed":
         report = seed(engine)
