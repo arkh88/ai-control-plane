@@ -17,7 +17,7 @@ from sqlalchemy import delete, func, insert, inspect, select, text, update
 
 from alembic import command
 from app.async_decision_repository import AsyncDecisionRepository
-from app.cli import issue_key
+from app.cli import issue_key, list_keys, revoke_key, rotate_key, seed
 from app.credentials import DatabaseCredentialStore
 from app.evidence import EvidenceRecord, get_evidence_store
 from app.governance_db import (
@@ -49,7 +49,7 @@ if os.getenv("AICP_POSTGRES_TESTS") != "1":
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "0005_credential_expiry"
+HEAD = "0006_credential_revoked_at"
 
 
 @pytest.fixture(scope="module")
@@ -698,3 +698,40 @@ def test_postgres_issued_key_authenticates_until_revoked(postgres_engine):
                     Application.application_id == "finance-assistant"
                 )
             )
+
+
+def test_postgres_operator_commands_round_trip(postgres_engine):
+    """P9: seed, rotate and revoke against real PostgreSQL."""
+
+    seed(postgres_engine)
+    issued = issue_key(postgres_engine, "demo-app")
+
+    try:
+        assert seed(postgres_engine).applications_added == []  # idempotent
+        with postgres_engine.connect() as connection:
+            models = set(connection.scalars(select(Model.model_id)))
+        assert {"local-small", "restricted-small"} <= models
+
+        replacement = rotate_key(postgres_engine, issued.credential_id)
+        statuses = {
+            key.credential_id: key.status
+            for key in list_keys(postgres_engine, application_id="demo-app")
+        }
+        assert statuses[issued.credential_id] == "revoked"
+        assert statuses[replacement.credential_id] == "active"
+
+        assert revoke_key(postgres_engine, replacement.credential_id) is True
+        with postgres_engine.connect() as connection:
+            revoked_at = connection.scalar(
+                select(ApiCredential.revoked_at).where(
+                    ApiCredential.credential_id == replacement.credential_id
+                )
+            )
+        # PostgreSQL keeps the time zone.
+        assert revoked_at is not None and revoked_at.tzinfo is not None
+
+    finally:
+        with postgres_engine.begin() as connection:
+            connection.execute(delete(ApiCredential))
+            connection.execute(delete(Application))
+            connection.execute(delete(Model))

@@ -56,12 +56,12 @@ services:
     image: ai-control-plane:dev
 
     # Forward migrations only. Never downgrade automatically.
+    # Then sync the applications and models tables with policies/data.json
+    # (adds new entries, deactivates removed ones, never deletes).
     command:
-      - python
-      - -m
-      - alembic
-      - upgrade
-      - head
+      - sh
+      - -c
+      - python -m alembic upgrade head && python -m app.cli seed
 
     environment:
       <<: *governance-db-env

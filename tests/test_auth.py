@@ -123,6 +123,19 @@ def test_wrong_secret_for_known_credential_returns_401(real_auth):
     assert response.status_code == 401
 
 
+def test_spliced_key_from_two_applications_returns_401(real_auth):
+    # Another application's credential ID with this caller's secret must not
+    # borrow that application's identity.
+    demo_key = real_auth.issue("demo-app")
+    finance_key = real_auth.issue("finance-assistant")
+    finance_id = parse_credential_id(finance_key)
+    demo_secret = demo_key.split("_", 2)[2]
+
+    response = chat(f"aicp_{finance_id}_{demo_secret}", "restricted-small")
+
+    assert response.status_code == 401
+
+
 def test_wrong_authorization_scheme_returns_401(real_auth):
     api_key = real_auth.issue("demo-app")
 
