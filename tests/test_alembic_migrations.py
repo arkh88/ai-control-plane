@@ -10,7 +10,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "0001_governance_baseline"
-HEAD = "0006_credential_revoked_at"
+HEAD = "0007_admin_credentials"
 
 
 def migration_config(connection=None):
@@ -27,11 +27,17 @@ def test_baseline_is_current_migration_head():
 
     scripts = ScriptDirectory.from_config(migration_config())
 
-    # The latest migration must be P9's revocation timestamp revision.
+    # The latest migration must be P10's administrator credentials revision.
     assert scripts.get_current_head() == HEAD
 
+    # Migration 0007 must come after 0006.
+    assert scripts.get_revision(HEAD).down_revision == "0006_credential_revoked_at"
+
     # Migration 0006 must come after 0005.
-    assert scripts.get_revision(HEAD).down_revision == "0005_credential_expiry"
+    assert (
+        scripts.get_revision("0006_credential_revoked_at").down_revision
+        == "0005_credential_expiry"
+    )
 
     # Migration 0005 must come after 0004.
     assert (
@@ -77,6 +83,7 @@ def test_fresh_database_can_upgrade(tmp_path):
             "policy_versions",
             "policy_control_mappings",
             "decisions",
+            "admin_credentials",
         }
 
         with engine.connect() as connection:

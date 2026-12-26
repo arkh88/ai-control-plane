@@ -245,3 +245,47 @@ class GovernanceDecision(Base):
         JSON,
         nullable=False,
     )
+
+
+class AdminCredential(Base):
+    """An administrator key. Never valid for inference, and vice versa."""
+
+    __tablename__ = "admin_credentials"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "key_sha256",
+            name="uq_admin_credentials_key_sha256",
+        ),
+        CheckConstraint(
+            "length(key_sha256) = 64",
+            name="ck_admin_credentials_digest_length",
+        ),
+        CheckConstraint(
+            "role IN ('admin', 'auditor')",
+            name="ck_admin_credentials_role",
+        ),
+    )
+
+    credential_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    key_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("true"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.current_timestamp(),
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
