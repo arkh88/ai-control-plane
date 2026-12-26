@@ -86,6 +86,11 @@ class ApiCredential(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    # When the key was revoked; NULL while it is in use.
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
 
     application: Mapped[Application] = relationship(back_populates="credentials")
 
