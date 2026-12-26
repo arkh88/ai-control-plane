@@ -10,7 +10,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "0001_governance_baseline"
-HEAD = "0004_governance_decisions"
+HEAD = "0005_credential_expiry"
 
 
 def migration_config(connection=None):
@@ -23,15 +23,21 @@ def migration_config(connection=None):
 
 
 def test_baseline_is_current_migration_head():
-    """Verify the Day 28 migration chain."""
+    """Verify the migration chain."""
 
     scripts = ScriptDirectory.from_config(migration_config())
 
-    # The latest migration must be Day 28's revision.
+    # The latest migration must be P8's credential expiry revision.
     assert scripts.get_current_head() == HEAD
 
+    # Migration 0005 must come after 0004.
+    assert scripts.get_revision(HEAD).down_revision == "0004_governance_decisions"
+
     # Migration 0004 must come after 0003.
-    assert scripts.get_revision(HEAD).down_revision == "0003_policy_control_mappings"
+    assert (
+        scripts.get_revision("0004_governance_decisions").down_revision
+        == "0003_policy_control_mappings"
+    )
 
     # Migration 0003 must come after 0002.
     assert (
