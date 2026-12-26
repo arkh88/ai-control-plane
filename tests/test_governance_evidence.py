@@ -5,6 +5,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from fakes import POLICY_META
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -41,6 +42,7 @@ def evidence_lab(evidence, monkeypatch):
                 "result": {
                     "allow": True,
                     "reason": "ALLOW",
+                    **POLICY_META,
                 }
             },
         )
@@ -148,6 +150,7 @@ def test_deny_is_persisted_without_inference(evidence_lab):
             "result": {
                 "allow": False,
                 "reason": "MODEL_NOT_ALLOWED",
+                **POLICY_META,
             }
         },
     )
@@ -177,6 +180,7 @@ def test_unknown_model_evidence(evidence_lab):
             "result": {
                 "allow": False,
                 "reason": "MODEL_NOT_REGISTERED",
+                **POLICY_META,
             }
         },
     )

@@ -4,6 +4,7 @@ import asyncio
 
 import httpx
 import pytest
+from fakes import TEST_POLICY_REVISION
 from fastapi.testclient import TestClient
 
 from app.evidence import (
@@ -72,6 +73,7 @@ def async_lab(monkeypatch):
                     "allow": reason == "ALLOW",
                     "reason": reason,
                     "policy_version": "model-access/v1",
+                    "policy_revision": TEST_POLICY_REVISION,
                 }
             },
         )

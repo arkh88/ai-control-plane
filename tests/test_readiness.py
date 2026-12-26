@@ -1,9 +1,11 @@
 """Readiness reports whether evidence storage and policy evaluation work."""
 
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import httpx
 import pytest
+from fakes import TEST_POLICY_REVISION
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -37,13 +39,26 @@ def opa_client(handler):
 
 
 def policy_loaded(request):
-    assert request.url.path == "/v1/data/aicp/authz/policy_version"
-    return httpx.Response(200, json={"result": "model-access/v1"})
+    assert request.url.path == "/v1/data/aicp/authz/policy_revision"
+    return httpx.Response(200, json={"result": TEST_POLICY_REVISION})
+
+
+def serves(revision):
+    def handler(request):
+        return httpx.Response(200, json={"result": revision})
+
+    return handler
 
 
 @pytest.fixture
 def dependencies(monkeypatch):
-    def configure(engine, policy_handler):
+    def configure(engine, policy_handler, expected=TEST_POLICY_REVISION):
+        settings = (
+            None
+            if expected is None
+            else SimpleNamespace(expected_policy_revision=expected)
+        )
+        monkeypatch.setattr(app.state, "settings", settings, raising=False)
         monkeypatch.setattr(app.state, "governance_async_engine", engine, raising=False)
         monkeypatch.setattr(
             app.state, "policy_client", opa_client(policy_handler), raising=False
@@ -125,3 +140,25 @@ def test_liveness_stays_up_when_dependencies_are_down(dependencies):
     dependencies(BrokenEngine(), lambda request: httpx.Response(503))
 
     assert client.get("/health/live").status_code == 200
+
+
+# P11: OPA must serve exactly the reviewed policy bundle.
+@pytest.mark.parametrize(
+    "served",
+    ["sha256:" + "0" * 64, "unbundled", None, ""],
+)
+def test_not_ready_when_opa_serves_another_policy_revision(dependencies, served):
+    dependencies(HealthyEngine(), serves(served))
+
+    response = client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["checks"] == {"database": "ok", "policy": "unavailable"}
+
+
+def test_not_ready_without_settings(dependencies):
+    dependencies(HealthyEngine(), policy_loaded, expected=None)
+
+    response = client.get("/health/ready")
+
+    assert response.status_code == 503

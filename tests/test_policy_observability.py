@@ -5,6 +5,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from fakes import POLICY_META
 from fastapi.testclient import TestClient
 
 from app import policy_audit
@@ -53,6 +54,7 @@ def audit_lab(monkeypatch):
                 "result": {
                     "allow": True,
                     "reason": "ALLOW",
+                    **POLICY_META,
                 }
             },
         )
@@ -149,6 +151,7 @@ def test_denied_request_is_logged(audit_lab):
             "result": {
                 "allow": False,
                 "reason": "MODEL_NOT_ALLOWED",
+                **POLICY_META,
             }
         },
     )
@@ -215,6 +218,7 @@ def test_invalid_opa_decision_is_logged(audit_lab):
             "result": {
                 "allow": "true",
                 "reason": "ALLOW",
+                **POLICY_META,
             }
         },
     )

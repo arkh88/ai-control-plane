@@ -23,10 +23,13 @@ from app.governance_db import (
 )
 from app.model_registry import MODEL_REGISTRY
 from app.policy_audit import PolicyOutcome, log_policy_event
+from app.policy_bundle import compute_revision
 from app.policy_client import (
-    OPA_POLICY_VERSION_PATH,
+    OPA_POLICY_REVISION_PATH,
     PolicyClientError,
+    PolicyRevisionMismatch,
     evaluate_model_access,
+    get_expected_policy_revision,
     get_policy_client,
 )
 from app.provider_client import get_provider_client
@@ -46,6 +49,18 @@ async def lifespan(application: FastAPI):
     # Fail fast: invalid configuration stops startup instead of
     # surfacing later as HTTP 503 responses.
     settings = load_settings()
+
+    # The gateway's own copy of the policy files (its route table reads
+    # data.json) must be exactly the reviewed bundle OPA will serve.
+    image_revision = compute_revision()
+    if image_revision != settings.expected_policy_revision:
+        raise RuntimeError(
+            "Gateway policy files have revision "
+            f"{image_revision}, but AICP_EXPECTED_POLICY_REVISION is "
+            f"{settings.expected_policy_revision}. Rebuild the bundle "
+            "(python3 -m app.policy_bundle build) and the image "
+            "(docker compose up --build)."
+        )
 
     # PostgreSQL is the only evidence store. Missing database
     # settings raise here and stop startup.
@@ -155,25 +170,34 @@ async def _database_ready(request: Request) -> bool:
 
 
 async def _policy_ready(request: Request) -> bool:
-    """OPA is ready only if the expected policy package is loaded."""
+    """OPA is ready only if it serves exactly the reviewed policy bundle."""
 
     client = getattr(request.app.state, "policy_client", None)
+    settings = getattr(request.app.state, "settings", None)
 
-    if client is None:
+    if client is None or settings is None:
         return False
 
     try:
         response = await client.get(
-            OPA_POLICY_VERSION_PATH,
+            OPA_POLICY_REVISION_PATH,
             timeout=READINESS_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
-        version = response.json().get("result")
+        revision = response.json().get("result")
     except Exception:
         logger.warning("Readiness check failed: policy")
         return False
 
-    return isinstance(version, str) and bool(version)
+    if revision != settings.expected_policy_revision:
+        logger.warning(
+            "Readiness check failed: OPA serves policy revision %s, expected %s",
+            revision,
+            settings.expected_policy_revision,
+        )
+        return False
+
+    return True
 
 
 @app.get(
@@ -228,6 +252,10 @@ async def create_chat_completion(
         httpx.AsyncClient,
         Depends(get_policy_client),
     ],
+    expected_revision: Annotated[
+        str,
+        Depends(get_expected_policy_revision),
+    ],
     evidence_store: Annotated[
         AsyncEvidenceWriter,
         Depends(get_evidence_store),
@@ -237,6 +265,7 @@ async def create_chat_completion(
 
     request_id = http_request.state.request_id
     policy_version = "not_reported"
+    policy_revision = "not_reported"
 
     async def record_decision(
         outcome: PolicyOutcome,
@@ -251,6 +280,7 @@ async def create_chat_completion(
             outcome=outcome,
             reason=reason,
             policy_version=policy_version,
+            policy_revision=policy_revision,
         )
 
         try:
@@ -276,9 +306,19 @@ async def create_chat_completion(
             client=policy_client,
             application_id=identity.application_id,
             model_id=request.model,
+            expected_revision=expected_revision,
         )
 
     except PolicyClientError as exc:
+        if isinstance(exc, PolicyRevisionMismatch):
+            # Record which policy actually answered, for the investigation.
+            policy_revision = exc.served_revision
+            logger.warning(
+                "Refused decision from policy revision %s (expected %s)",
+                exc.served_revision,
+                expected_revision,
+            )
+
         await record_decision(
             "error",
             "POLICY_EVALUATION_ERROR",
@@ -289,7 +329,8 @@ async def create_chat_completion(
             detail="Policy evaluation unavailable.",
         ) from exc
     # Version reported by the evaluated OPA decision.
-    policy_version = decision.policy_version or "not_reported"
+    policy_version = decision.policy_version
+    policy_revision = decision.policy_revision
     # Step 2: Reject explicit OPA denials.
     if not decision.allow:
         await record_decision(

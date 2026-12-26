@@ -4,7 +4,7 @@ import os
 
 import httpx
 import pytest
-from fakes import InMemoryCredentialStore, InMemoryEvidenceWriter
+from fakes import TEST_POLICY_REVISION, InMemoryCredentialStore, InMemoryEvidenceWriter
 from opa_server import OPAServer
 
 from app.auth import ApplicationIdentity, require_application
@@ -12,7 +12,7 @@ from app.credentials import get_credential_store
 from app.evidence import get_evidence_store
 from app.main import app as gateway_app
 from app.mock_provider import app as mock_app
-from app.policy_client import get_policy_client
+from app.policy_client import get_expected_policy_revision, get_policy_client
 from app.provider_client import get_provider_client
 
 
@@ -23,6 +23,8 @@ def gateway_settings(monkeypatch):
     Individual tests may override or delete these variables to exercise
     fail-closed configuration handling.
     """
+
+    monkeypatch.setenv("AICP_EXPECTED_POLICY_REVISION", TEST_POLICY_REVISION)
 
     # The lifespan builds a PostgreSQL engine at startup. Building it
     # does not connect, so placeholders are enough for unit tests.
@@ -101,6 +103,9 @@ def use_mock_provider(gateway_settings, evidence, credentials, opa_server):
 
     gateway_app.dependency_overrides[get_evidence_store] = lambda: evidence
     gateway_app.dependency_overrides[get_credential_store] = lambda: credentials
+    gateway_app.dependency_overrides[get_expected_policy_revision] = lambda: (
+        TEST_POLICY_REVISION
+    )
     yield
 
     gateway_app.dependency_overrides.clear()

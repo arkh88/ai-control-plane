@@ -5,7 +5,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from fakes import InMemoryEvidenceWriter
+from fakes import POLICY_META, InMemoryEvidenceWriter
 from fastapi.testclient import TestClient
 
 from app.auth import require_application
@@ -71,6 +71,7 @@ def security_lab(monkeypatch, credentials):
                     "result": {
                         "allow": "true",
                         "reason": "ALLOW",
+                        **POLICY_META,
                     }
                 },
             )
@@ -79,16 +80,19 @@ def security_lab(monkeypatch, credentials):
             decision = {
                 "allow": False,
                 "reason": "MODEL_NOT_ALLOWED",
+                **POLICY_META,
             }
         elif mode == "unknown_model":
             decision = {
                 "allow": False,
                 "reason": "MODEL_NOT_REGISTERED",
+                **POLICY_META,
             }
         else:
             decision = {
                 "allow": True,
                 "reason": "ALLOW",
+                **POLICY_META,
             }
 
         return httpx.Response(

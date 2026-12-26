@@ -47,6 +47,34 @@ def test_api_keys_are_not_configuration(monkeypatch):
     assert not hasattr(settings, "app_id")
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["", "model-access/v1", "sha256:abc", "sha256:" + "G" * 64, "md5:" + "0" * 64],
+)
+def test_expected_policy_revision_must_be_a_sha256_digest(monkeypatch, value):
+    monkeypatch.setenv("AICP_EXPECTED_POLICY_REVISION", value)
+
+    with pytest.raises(RuntimeError, match="AICP_EXPECTED_POLICY_REVISION"):
+        load_settings()
+
+
+def test_missing_expected_policy_revision_stops_startup(monkeypatch):
+    monkeypatch.delenv("AICP_EXPECTED_POLICY_REVISION")
+
+    with pytest.raises(RuntimeError, match="AICP_EXPECTED_POLICY_REVISION"):
+        with TestClient(app):
+            pass
+
+
+def test_gateway_files_must_match_expected_policy_revision(monkeypatch):
+    # A bundle built from other files than the gateway image: refuse to start.
+    monkeypatch.setenv("AICP_EXPECTED_POLICY_REVISION", "sha256:" + "0" * 64)
+
+    with pytest.raises(RuntimeError, match="Rebuild the bundle"):
+        with TestClient(app):
+            pass
+
+
 def test_invalid_configuration_stops_startup(monkeypatch):
     monkeypatch.setenv("OPA_URL", "not-a-url")
 

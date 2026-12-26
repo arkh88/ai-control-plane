@@ -5,10 +5,12 @@ import json
 
 import httpx
 import pytest
+from fakes import POLICY_META, TEST_POLICY_REVISION
 
 from app.policy_client import (
     OPA_DECISION_PATH,
     PolicyClientError,
+    PolicyRevisionMismatch,
     evaluate_model_access,
 )
 
@@ -20,6 +22,7 @@ def opa_response(allow: bool, reason: str) -> httpx.Response:
             "result": {
                 "allow": allow,
                 "reason": reason,
+                **POLICY_META,
             }
         },
     )
@@ -42,6 +45,7 @@ def evaluate_with_handler(
                 client=client,
                 application_id=application_id,
                 model_id=model_id,
+                expected_revision=TEST_POLICY_REVISION,
             )
 
     return asyncio.run(run())
@@ -167,6 +171,7 @@ def test_non_boolean_allow_rejected():
                 "result": {
                     "allow": "true",
                     "reason": "ALLOW",
+                    **POLICY_META,
                 }
             },
         )
@@ -199,4 +204,58 @@ def test_inconsistent_decision_rejected():
         PolicyClientError,
         match="invalid policy decision",
     ):
+        evaluate_with_handler(handler)
+
+
+# P11: the decision must come from exactly the reviewed policy bundle.
+def test_revision_mismatch_is_refused_and_reports_served_revision():
+    served = "sha256:" + "e" * 64
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "allow": True,
+                    "reason": "ALLOW",
+                    "policy_version": "model-access/v1",
+                    "policy_revision": served,
+                }
+            },
+        )
+
+    with pytest.raises(PolicyRevisionMismatch) as error:
+        evaluate_with_handler(handler)
+
+    assert error.value.served_revision == served
+
+
+@pytest.mark.parametrize("missing", ["policy_version", "policy_revision"])
+def test_decision_without_version_or_revision_is_refused(missing):
+    decision = {"allow": True, "reason": "ALLOW", **POLICY_META}
+    del decision[missing]
+
+    def handler(request):
+        return httpx.Response(200, json={"result": decision})
+
+    with pytest.raises(PolicyClientError, match="invalid policy decision"):
+        evaluate_with_handler(handler)
+
+
+@pytest.mark.parametrize("revision", ["unbundled", "sha256:short", "md5:abc", ""])
+def test_unbundled_or_malformed_revision_is_refused(revision):
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "allow": True,
+                    "reason": "ALLOW",
+                    "policy_version": "model-access/v1",
+                    "policy_revision": revision,
+                }
+            },
+        )
+
+    with pytest.raises(PolicyClientError):
         evaluate_with_handler(handler)

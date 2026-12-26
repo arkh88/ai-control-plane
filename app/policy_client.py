@@ -7,6 +7,7 @@ from fastapi import HTTPException, Request
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     StrictBool,
     ValidationError,
     model_validator,
@@ -14,6 +15,7 @@ from pydantic import (
 
 OPA_DECISION_PATH = "/v1/data/aicp/authz/decision"
 OPA_POLICY_VERSION_PATH = "/v1/data/aicp/authz/policy_version"
+OPA_POLICY_REVISION_PATH = "/v1/data/aicp/authz/policy_revision"
 
 DecisionReason = Literal[
     "ALLOW",
@@ -27,6 +29,15 @@ class PolicyClientError(Exception):
     """Policy evaluation could not produce a trusted decision."""
 
 
+class PolicyRevisionMismatch(PolicyClientError):
+    """OPA decided with a policy other than the reviewed bundle."""
+
+    def __init__(self, served_revision: str) -> None:
+        super().__init__("OPA served an unexpected policy revision.")
+        # Kept for the error evidence record: which policy actually answered.
+        self.served_revision = served_revision
+
+
 class PolicyDecision(BaseModel):
     """Strict authorization decision returned by OPA."""
 
@@ -34,7 +45,9 @@ class PolicyDecision(BaseModel):
 
     allow: StrictBool
     reason: DecisionReason
-    policy_version: Literal["model-access/v1"] | None = None
+    # Both required (P11): a decision without them is not trusted.
+    policy_version: Literal["model-access/v1"]
+    policy_revision: str = Field(pattern=r"^(sha256:[0-9a-f]{64}|unbundled)$")
 
     @model_validator(mode="after")
     def validate_consistency(self):
@@ -67,12 +80,31 @@ def get_policy_client(request: Request) -> httpx.AsyncClient:
     return client
 
 
+def get_expected_policy_revision(request: Request) -> str:
+    """The reviewed bundle revision from startup configuration."""
+
+    settings = getattr(request.app.state, "settings", None)
+
+    if settings is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Policy evaluation unavailable.",
+        )
+
+    return settings.expected_policy_revision
+
+
 async def evaluate_model_access(
     client: httpx.AsyncClient,
     application_id: str,
     model_id: str,
+    expected_revision: str,
 ) -> PolicyDecision:
-    """Evaluate access; never invent an allow decision."""
+    """Evaluate access; never invent an allow decision.
+
+    Raises PolicyRevisionMismatch if OPA answered with any policy other
+    than ``expected_revision``: the decision is then not trusted.
+    """
 
     try:
         response = await client.post(
@@ -89,8 +121,6 @@ async def evaluate_model_access(
 
         parsed = OPAResponse.model_validate(response.json())
 
-        return parsed.result
-
     except httpx.TimeoutException as exc:
         raise PolicyClientError("OPA policy evaluation timed out.") from exc
 
@@ -99,3 +129,10 @@ async def evaluate_model_access(
 
     except (ValueError, ValidationError) as exc:
         raise PolicyClientError("OPA returned an invalid policy decision.") from exc
+
+    decision = parsed.result
+
+    if decision.policy_revision != expected_revision:
+        raise PolicyRevisionMismatch(decision.policy_revision)
+
+    return decision
