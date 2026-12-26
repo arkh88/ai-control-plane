@@ -1,8 +1,16 @@
-"""In-memory test double for the PostgreSQL evidence store."""
+"""In-memory test doubles for the PostgreSQL evidence and credential stores."""
 
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from datetime import datetime
 
+from app.credentials import (
+    CredentialStoreError,
+    StoredCredential,
+    generate_api_key,
+    key_digest,
+    parse_credential_id,
+)
 from app.evidence import EvidenceRecord, EvidenceStoreError
 from app.governance_controls import controls_for_reason
 
@@ -45,3 +53,71 @@ class InMemoryEvidenceWriter:
 
         self.rows.append({**asdict(record), "control_ids": control_ids})
         self._trace("evidence_committed")
+
+
+class InMemoryCredentialStore:
+    """Behaves like DatabaseCredentialStore without a database.
+
+    - issue() returns a real-format key and stores only its digest.
+    - revoke() and deactivate_application() mirror setting is_active false.
+    - Set `fail = True` to simulate a database outage during lookup.
+    - `lookups` counts get() calls, to prove which paths reach the store.
+    """
+
+    def __init__(self) -> None:
+        self.credentials: dict[str, StoredCredential] = {}
+        self.fail = False
+        self.lookups = 0
+
+    def issue(
+        self,
+        application_id: str,
+        *,
+        expires_at: datetime | None = None,
+    ) -> str:
+        issued = generate_api_key()
+        self.credentials[issued.credential_id] = StoredCredential(
+            credential_id=issued.credential_id,
+            application_id=application_id,
+            key_sha256=issued.key_sha256,
+            credential_active=True,
+            application_active=True,
+            expires_at=expires_at,
+        )
+        return issued.api_key
+
+    def register(self, api_key: str, application_id: str) -> None:
+        """Store a fixed, well-formed test key (see TEST_KEY constants)."""
+
+        credential_id = parse_credential_id(api_key)
+        assert credential_id is not None, "test key must use the aicp_ format"
+        self.credentials[credential_id] = StoredCredential(
+            credential_id=credential_id,
+            application_id=application_id,
+            key_sha256=key_digest(api_key),
+            credential_active=True,
+            application_active=True,
+            expires_at=None,
+        )
+
+    def revoke(self, api_key: str) -> None:
+        credential_id = parse_credential_id(api_key)
+        self.credentials[credential_id] = replace(
+            self.credentials[credential_id], credential_active=False
+        )
+
+    def deactivate_application(self, application_id: str) -> None:
+        for credential_id, stored in self.credentials.items():
+            if stored.application_id == application_id:
+                self.credentials[credential_id] = replace(
+                    stored, application_active=False
+                )
+
+    async def get(self, credential_id: str) -> StoredCredential | None:
+        self.lookups += 1
+        await asyncio.sleep(0)
+
+        if self.fail:
+            raise CredentialStoreError("Simulated credential lookup failure")
+
+        return self.credentials.get(credential_id)

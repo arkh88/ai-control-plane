@@ -5,19 +5,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Trusted deployment configuration read from environment variables."""
+    """Trusted deployment configuration read from environment variables.
+
+    API keys are not configuration: they live in the database (P8).
+    """
 
     model_config = SettingsConfigDict(extra="ignore", frozen=True)
 
-    api_key_sha256: str = Field(
-        validation_alias="AICP_API_KEY_SHA256",
-        pattern=r"^[0-9a-f]{64}$",
-    )
-    app_id: str = Field(
-        default="demo-app",
-        validation_alias="AICP_APP_ID",
-        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
-    )
     opa_url: str = Field(
         default="http://opa:8181",
         validation_alias="OPA_URL",

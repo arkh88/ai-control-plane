@@ -1,6 +1,5 @@
 """End-to-end fail-closed security acceptance tests."""
 
-import hashlib
 import json
 from uuid import UUID
 
@@ -16,7 +15,8 @@ from app.policy_client import get_policy_client
 from app.provider_client import get_provider_client
 
 client = TestClient(app)
-TEST_KEY = "day21-local-test-key"
+# A fixed, well-formed key registered in the in-memory credential store.
+TEST_KEY = "aicp_0000000000000021_" + "d" * 43
 
 
 def headers():
@@ -32,7 +32,7 @@ def payload(model="local-small"):
 
 
 @pytest.fixture
-def security_lab(monkeypatch):
+def security_lab(monkeypatch, credentials):
     """Trace OPA, evidence commits, and provider invocations."""
 
     events = []
@@ -52,11 +52,7 @@ def security_lab(monkeypatch):
         raising=False,
     )
 
-    monkeypatch.setenv(
-        "AICP_API_KEY_SHA256",
-        hashlib.sha256(TEST_KEY.encode()).hexdigest(),
-    )
-    monkeypatch.setenv("AICP_APP_ID", "demo-app")
+    credentials.register(TEST_KEY, "demo-app")
 
     def opa_handler(request):
         events.append("opa")

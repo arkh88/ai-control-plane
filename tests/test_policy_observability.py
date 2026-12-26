@@ -1,6 +1,5 @@
 """Regression tests for policy logs and correlation IDs."""
 
-import hashlib
 import json
 from uuid import UUID
 
@@ -301,13 +300,6 @@ def test_missing_auth_has_id_without_policy_event(audit_lab, monkeypatch):
         require_application,
         raising=False,
     )
-
-    test_key = "day19-test-key"
-    monkeypatch.setenv(
-        "AICP_API_KEY_SHA256",
-        hashlib.sha256(test_key.encode()).hexdigest(),
-    )
-    monkeypatch.setenv("AICP_APP_ID", "demo-app")
 
     response = client.post(
         "/v1/chat/completions",
