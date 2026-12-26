@@ -156,13 +156,11 @@ These are **internal project IDs**, not certified mappings to NIST, ISO, or any 
 
 | Variable | Role | Secret? |
 | --- | --- | --- |
-| `AICP_API_KEY_SHA256` | Configured API-key digest | Treat as sensitive configuration |
-| `AICP_APP_ID` | Authenticated application identity in local MVP | No, but security-relevant |
 | `MOCK_PROVIDER_URL` | Approved internal mock provider base URL | No; restrict destinations |
 | `OPA_URL` | Internal OPA base URL | No; must be trusted |
 | `AICP_GOVERNANCE_DB_HOST` / `_USER` / `_PASSWORD` / `_NAME` | PostgreSQL evidence connection | Password: yes |
 
-Do not commit raw API keys, live `.env` files, database contents, prompts, provider responses, or production credentials. The local `AICP_API_KEY` shell variable is used to send test calls; it is not a server-side configuration secret to commit.
+Do not commit raw API keys, live `.env` files, database contents, prompts, provider responses, or production credentials. API keys are stored in the `api_credentials` table as SHA-256 digests only (P8); the key itself is printed once by `python -m app.cli issue-key` and is never configuration.
 
 **Security-conscious HTTP behavior reported:** HTTPX uses explicit base URLs, disabled redirects, and `trust_env=False`; short timeouts are configured for OPA and provider requests. The gateway container was configured to run non-root. OPA was configured with a read-only filesystem / limited capabilities in prior development steps. Reconfirm these settings in Compose before relying on them.
 

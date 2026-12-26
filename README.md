@@ -29,7 +29,7 @@ control IDs. Prompt content and credentials are never stored.
 | --- | --- |
 | `gateway` | FastAPI app: authentication, policy check, evidence, routing (port 8000, localhost only) |
 | `migrate` | One-shot Alembic job; the gateway starts only after it succeeds |
-| `opa` | Open Policy Agent serving `policies/model_access.rego` with `policies/data.json` |
+| `opa` | Open Policy Agent serving `policies/model_access.rego` with `policies/data.json`; its own API is read-only (`opa/system_authz.rego`) |
 | `postgres` | PostgreSQL 17: the only evidence store |
 | `mock-provider` | Deterministic test model; no GPU or external API |
 
@@ -39,20 +39,14 @@ Design decisions are recorded in [docs/decisions.md](docs/decisions.md).
 
 Requires Docker with Compose v2.
 
-**1. Create a `.env` file** with a random API key digest and database password.
-The key itself is printed once. Keep it, because only its SHA-256 digest is stored.
+**1. Create a `.env` file** with a random database password:
 
 ```bash
-API_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
-echo "Your API key: $API_KEY"
-cat > .env <<EOF
-AICP_API_KEY_SHA256=$(printf %s "$API_KEY" | shasum -a 256 | cut -d' ' -f1)
-AICP_POSTGRES_PASSWORD=$(python3 -c "import secrets; print(secrets.token_urlsafe(24))")
-AICP_APP_ID=demo-app
-EOF
+echo "AICP_POSTGRES_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')" > .env
 ```
 
-`.env` is git-ignored. Never commit it. On Linux, use `sha256sum` in place of `shasum -a 256`.
+`.env` is git-ignored. Never commit it. API keys are not configuration: they live in the
+database (step 3).
 
 **2. Start the stack:**
 
@@ -61,14 +55,24 @@ docker compose up --build -d
 docker compose ps -a   # migrate: Exited (0); gateway: healthy
 ```
 
-**3. Check readiness:**
+**3. Issue an API key** for `demo-app`. It is printed once; only its SHA-256 digest is stored:
+
+```bash
+API_KEY=$(docker compose exec -T gateway python -m app.cli issue-key demo-app)
+echo "$API_KEY"   # aicp_<credential id>_<secret>
+```
+
+Add `--expires-in-days 30` for a key that stops working after 30 days. The application must
+be listed in `policies/data.json`.
+
+**4. Check readiness:**
 
 ```bash
 curl -s http://127.0.0.1:8000/health/ready
 # {"status":"ready","checks":{"database":"ok","policy":"ok"}}
 ```
 
-**4. Send an allowed and a denied request** (`demo-app` may use `local-small` only):
+**5. Send an allowed and a denied request** (`demo-app` may use `local-small` only):
 
 ```bash
 curl -s http://127.0.0.1:8000/v1/chat/completions \
@@ -81,7 +85,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/v1/chat/completio
 # 403
 ```
 
-**5. Inspect the evidence:**
+**6. Inspect the evidence:**
 
 ```bash
 docker compose exec postgres psql -U aicp -d aicp -c \
@@ -104,12 +108,12 @@ Every response carries an `X-Request-ID` header. That ID is also stored in the d
 | Status | Meaning |
 | --- | --- |
 | `200` | Allowed; evidence committed, provider answered |
-| `401` | Missing or invalid API key |
+| `401` | Missing, invalid, revoked or expired API key (one response for all four) |
 | `403` | Policy denied this application access to the model |
 | `404` | Model is not registered |
 | `422` | Request body failed validation |
 | `502` / `504` | Provider error or timeout (the allow evidence is already committed) |
-| `503` | Policy, evidence or route unavailable: failed closed, provider not called |
+| `503` | Credential lookup, policy, evidence or route unavailable: failed closed, provider not called |
 
 ## Changing model access
 
@@ -129,9 +133,29 @@ gateway from starting.
 }
 ```
 
-After editing it, run `opa test -v policies policy_tests` and `python -m pytest -q`,
+After editing it, run `opa test -v policies opa policy_tests` and `python -m pytest -q`,
 then rebuild with `docker compose up --build -d`. The image carries a copy of the
 file, and the smoke test fails if the gateway's copy and OPA's differ.
+
+## API keys
+
+Keys have the form `aicp_<credential_id>_<secret>`:
+
+- The **credential ID** (16 hex characters) is not secret. The gateway uses it to look up one
+  row in `api_credentials`.
+- The **secret** carries 256 random bits. The gateway compares the SHA-256 digest of the
+  whole key with the stored digest in constant time.
+- The **application identity** comes from that row only. Request headers or body fields
+  cannot change it.
+- A key works only while the key and its application are active and the key has not expired.
+
+Each application can hold several keys, which allows overlapping rotation. Commands to
+revoke, rotate and list keys arrive in P9. Until then, revoke a key in SQL:
+
+```bash
+docker compose exec postgres psql -U aicp -d aicp -c \
+  "UPDATE api_credentials SET is_active = false WHERE credential_id = '<credential id>';"
+```
 
 ## Configuration
 
@@ -140,16 +164,14 @@ anything is missing or invalid. Errors name the variable, never its value.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `AICP_API_KEY_SHA256` | Yes | | SHA-256 hex digest of the application API key |
-| `AICP_APP_ID` | No | `demo-app` | Application identity for that key |
 | `AICP_GOVERNANCE_DB_HOST` / `_USER` / `_PASSWORD` / `_NAME` | Yes | | PostgreSQL connection (set by Compose) |
 | `OPA_URL` | No | `http://opa:8181` | OPA base URL |
 | `MOCK_PROVIDER_URL` | No | `http://mock-provider:8001` | Provider base URL |
 | `AICP_POLICY_TIMEOUT_SECONDS` | No | `2.0` | OPA request timeout |
 | `AICP_PROVIDER_TIMEOUT_SECONDS` | No | `5.0` | Provider request timeout |
 
-With Compose, set only `AICP_API_KEY_SHA256`, `AICP_POSTGRES_PASSWORD` and
-optionally `AICP_APP_ID` in `.env`.
+With Compose, set only `AICP_POSTGRES_PASSWORD` in `.env`. `AICP_API_KEY_SHA256` and
+`AICP_APP_ID` were removed in P8; an old `.env` that still has them is ignored.
 
 ## Development
 
@@ -166,7 +188,8 @@ installs. `requirements-dev.txt` adds test, lint and audit tools.
 | Lint and format | `ruff check app tests alembic && ruff format --check app tests alembic` |
 | Unit and gateway tests (needs the `opa` binary) | `python -m pytest -q` |
 | Dependency audit | `pip-audit -r requirements.txt --strict` |
-| Rego policy tests | `opa test -v policies policy_tests` |
+| Rego policy tests | `opa test -v policies opa policy_tests` |
+| Whitespace and final newlines | `scripts/check_text_files.sh` |
 | End-to-end Compose smoke test | `docker compose down && scripts/compose_smoke_test.sh` |
 
 The **gateway tests** run against a **real OPA** that loads `policies/`, so they
@@ -203,7 +226,9 @@ and session-by-session progress is in [docs/progress.md](docs/progress.md).
 
 ## Security
 
-Report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
+The threat model, with each threat's status and the session that addresses it, is in
+[docs/threat-model.md](docs/threat-model.md). Report vulnerabilities privately; see
+[SECURITY.md](SECURITY.md).
 
 ## License
 
