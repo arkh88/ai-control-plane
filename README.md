@@ -37,7 +37,8 @@ Design decisions are recorded in [docs/decisions.md](docs/decisions.md).
 
 ## Quick start (Docker Compose)
 
-Requires Docker with Compose v2.
+Requires Docker with Compose v2, Python 3 and the `opa` binary (macOS: `brew install opa`)
+to build the policy bundle.
 
 **1. Create a `.env` file** with a random database password:
 
@@ -48,9 +49,10 @@ echo "AICP_POSTGRES_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_u
 `.env` is git-ignored. Never commit it. API keys are not configuration: they live in the
 database (step 3).
 
-**2. Start the stack:**
+**2. Build the policy bundle and start the stack:**
 
 ```bash
+python3 -m app.policy_bundle build   # writes dist/policy-bundle.tar.gz and dist/policy.env
 docker compose up --build -d
 docker compose ps -a   # migrate: Exited (0); gateway: healthy
 ```
@@ -135,8 +137,32 @@ gateway from starting.
 ```
 
 After editing it, run `opa test -v policies opa policy_tests` and `python -m pytest -q`,
-then rebuild with `docker compose up --build -d`. The image carries a copy of the
-file, and the smoke test fails if the gateway's copy and OPA's differ.
+then rebuild the bundle and the stack:
+
+```bash
+python3 -m app.policy_bundle build && docker compose up --build -d
+```
+
+### Policy bundle and revision
+
+OPA does not load loose files. It loads one **bundle**, built from exactly
+`policies/data.json`, `policies/model_access.rego` and `opa/system_authz.rego`.
+The bundle's **revision** is a SHA-256 digest of those files
+(`python3 -m app.policy_bundle revision`). CI builds the bundle, uploads it as the
+`policy-bundle` artifact and shows the revision in the run summary.
+
+The gateway is configured with `AICP_EXPECTED_POLICY_REVISION` (Compose reads it from
+`dist/policy.env`) and trusts nothing else:
+
+| Check | If it fails |
+|---|---|
+| Startup: the gateway image's own copy of the files has that revision | The gateway refuses to start ("Rebuild the bundle") |
+| Readiness: OPA serves that revision | `/health/ready` returns 503 |
+| Every decision: OPA reports that revision and policy version | The request gets 503; the evidence row is an `error` and records which revision answered |
+
+So a changed policy, an edited `data.json` that skipped review, or an OPA serving a stale
+bundle cannot approve a request. Every decision row stores `policy_revision`, so evidence
+names the exact policy that decided.
 
 ## API keys
 
@@ -214,6 +240,7 @@ anything is missing or invalid. Errors name the variable, never its value.
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `AICP_GOVERNANCE_DB_HOST` / `_USER` / `_PASSWORD` / `_NAME` | Yes | | PostgreSQL connection (set by Compose) |
+| `AICP_EXPECTED_POLICY_REVISION` | Yes | | `sha256:<64 hex>` revision of the reviewed policy bundle (Compose: `dist/policy.env`) |
 | `OPA_URL` | No | `http://opa:8181` | OPA base URL |
 | `MOCK_PROVIDER_URL` | No | `http://mock-provider:8001` | Provider base URL |
 | `AICP_POLICY_TIMEOUT_SECONDS` | No | `2.0` | OPA request timeout |
@@ -238,10 +265,12 @@ installs. `requirements-dev.txt` adds test, lint and audit tools.
 | Unit and gateway tests (needs the `opa` binary) | `python -m pytest -q` |
 | Dependency audit | `pip-audit -r requirements.txt --strict` |
 | Rego policy tests | `opa test -v policies opa policy_tests` |
+| Build the policy bundle | `python3 -m app.policy_bundle build` (prints the revision) |
 | Whitespace and final newlines | `scripts/check_text_files.sh` |
 | End-to-end Compose smoke test | `docker compose down && scripts/compose_smoke_test.sh` |
 
-The **gateway tests** run against a **real OPA** that loads `policies/`, so they
+The **gateway tests** run against a **real OPA** serving a bundle built from `policies/`
+and `opa/` (the same build as Compose), so they
 need the `opa` binary: `brew install opa` on macOS, or `sudo scripts/install_opa.sh`
 on Linux (the same pinned, checksum-verified version CI uses). They use an
 in-memory evidence store and a mock provider, so they need no Docker. **PostgreSQL integration tests**
@@ -253,6 +282,8 @@ database under its own project name, then checks:
 - allow, deny, 404 and 401 responses
 - the evidence rows
 - readiness
+- that OPA serves the built bundle revision, and that a swapped, unreviewed bundle gets
+  503 on readiness and on requests
 - fail-closed behaviour during a database outage
 - that a failed migration keeps the gateway down
 
