@@ -40,6 +40,7 @@ cleanup() {
   fi
   if [[ "$KEEP" != "1" ]]; then
     compose down -v --remove-orphans >/dev/null 2>&1 || true
+    rm -rf "$BUNDLE_DIR" "$OTHER_BUNDLE_DIR"
   fi
 }
 trap cleanup EXIT
@@ -48,6 +49,12 @@ trap cleanup EXIT
 # API keys are issued below, from the database, once the stack is up.
 DB_PASSWORD="$(openssl rand -hex 16)"
 export AICP_POSTGRES_PASSWORD="$DB_PASSWORD"
+
+# The smoke test builds its own policy bundle, so your dist/ is untouched.
+# Building needs the opa binary (macOS: brew install opa).
+BUNDLE_DIR="dist/smoke-$PROJECT"
+OTHER_BUNDLE_DIR="dist/smoke-$PROJECT-other"
+export AICP_POLICY_BUNDLE_DIR="./$BUNDLE_DIR"
 
 chat() { # chat <api-key> <model>  -> prints HTTP status
   curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
@@ -89,6 +96,10 @@ fi
 
 echo "== 1. Start a fresh stack (project: $PROJECT) =="
 compose down -v --remove-orphans >/dev/null 2>&1 || true
+if ! REVISION="$(python3 -m app.policy_bundle build --output "$BUNDLE_DIR" 2>/dev/null)"; then
+  echo "Could not build the policy bundle. Is opa installed? (macOS: brew install opa)" >&2
+  exit 2
+fi
 if [[ "$BUILD" == "1" ]]; then compose build --quiet; fi
 compose up -d --no-build --quiet-pull >/dev/null 2>&1 || true
 
@@ -96,7 +107,7 @@ if wait_for_gateway; then pass "gateway is live"; else fail "gateway did not bec
 expect "migrate service exit code" 0 "$(exit_code migrate)"
 expect "migrate seeds applications from data.json" 3 "$(sql 'SELECT COUNT(*) FROM applications WHERE is_active;')"
 expect "migrate seeds models from data.json" 2 "$(sql 'SELECT COUNT(*) FROM models WHERE is_active;')"
-expect "schema at latest revision" "0007_admin_credentials" "$(sql 'SELECT version_num FROM alembic_version;')"
+expect "schema at latest revision" "0008_decision_policy_revision" "$(sql 'SELECT version_num FROM alembic_version;')"
 expect "readiness with all dependencies up" 200 "$(ready_status)"
 # The gateway's route table and OPA must use the same policies/data.json.
 data_match=$(compose exec -T gateway python -c '
@@ -184,7 +195,53 @@ cli revoke-admin-key "$(cut -d_ -f2 <<<"$ADMIN_KEY")" >/dev/null || true
 expect "revoked admin key returns 401" 401 "$(admin GET /admin/v1/whoami "$ADMIN_KEY")"
 expect "admin digests only, never keys" 0 "$(sql "SELECT COUNT(*) FROM admin_credentials WHERE key_sha256 LIKE 'aicp%';")"
 
-echo "== 7. Database outage fails closed, then recovers =="
+echo "== 7. Only the reviewed policy bundle is trusted =="
+# OPA reports the revision from the bundle manifest; the gateway expects it.
+served_revision=$(compose exec -T gateway python -c '
+import json, urllib.request
+print(json.load(urllib.request.urlopen("http://opa:8181/v1/data/aicp/authz/policy_revision", timeout=3))["result"])
+' 2>/dev/null || echo "error")
+expect "OPA serves the built bundle revision" "$REVISION" "$served_revision"
+expect "gateway expects the built bundle revision" "$REVISION" \
+  "$(compose exec -T gateway printenv AICP_EXPECTED_POLICY_REVISION 2>/dev/null || echo error)"
+expect "every decision records the bundle revision" 0 \
+  "$(sql "SELECT COUNT(*) FROM decisions WHERE policy_revision IS DISTINCT FROM '$REVISION';")"
+# Swap in a bundle that quietly lets demo-app use restricted-small (threat T4).
+rm -rf "$OTHER_BUNDLE_DIR" && mkdir -p "$OTHER_BUNDLE_DIR/src/policies" "$OTHER_BUNDLE_DIR/src/opa"
+cp policies/model_access.rego "$OTHER_BUNDLE_DIR/src/policies/"
+cp opa/system_authz.rego "$OTHER_BUNDLE_DIR/src/opa/"
+python3 - "$OTHER_BUNDLE_DIR/src/policies/data.json" <<'PY'
+import json, sys
+data = json.load(open("policies/data.json"))
+data["aicp"]["model_access"]["applications"]["demo-app"]["models"].append("restricted-small")
+json.dump(data, open(sys.argv[1], "w"))
+PY
+OTHER_REVISION="$(python3 -c '
+import sys
+from pathlib import Path
+from app.policy_bundle import build_bundle
+print(build_bundle(Path(sys.argv[1]) / "dist", root=Path(sys.argv[1]) / "src"))
+' "$OTHER_BUNDLE_DIR" 2>/dev/null || echo error)"
+cp "$BUNDLE_DIR/policy-bundle.tar.gz" "$OTHER_BUNDLE_DIR/reviewed.tar.gz"
+cp "$OTHER_BUNDLE_DIR/dist/policy-bundle.tar.gz" "$BUNDLE_DIR/policy-bundle.tar.gz"
+compose restart opa >/dev/null 2>&1
+sleep 3
+expect "readiness with an unreviewed bundle" 503 "$(ready_status)"
+expect "unreviewed bundle cannot grant restricted-small" 503 "$(chat "$API_KEY" restricted-small)"
+expect "refused decision records which policy answered" 1 \
+  "$(sql "SELECT COUNT(*) FROM decisions WHERE outcome = 'error' AND policy_revision = '$OTHER_REVISION';")"
+cp "$OTHER_BUNDLE_DIR/reviewed.tar.gz" "$BUNDLE_DIR/policy-bundle.tar.gz"
+compose restart opa >/dev/null 2>&1
+restored=""
+for _ in $(seq 1 20); do
+  restored="$(ready_status)"
+  [[ "$restored" == 200 ]] && break
+  sleep 1
+done
+expect "readiness with the reviewed bundle restored" 200 "$restored"
+expect "restricted-small denied again by the reviewed policy" 403 "$(chat "$API_KEY" restricted-small)"
+
+echo "== 8. Database outage fails closed, then recovers =="
 compose stop postgres >/dev/null 2>&1
 expect "allowed model with database down returns 503" 503 "$(chat "$API_KEY" local-small)"
 expect "readiness with database down" 503 "$(ready_status)"
@@ -197,7 +254,7 @@ for _ in $(seq 1 30); do
 done
 expect "allowed model after recovery returns 200" 200 "$recovered"
 expect "readiness after recovery" 200 "$(ready_status)"
-echo "== 8. Restart keeps evidence and keys; migrations are idempotent =="
+echo "== 9. Restart keeps evidence and keys; migrations are idempotent =="
 before="$(sql 'SELECT COUNT(*) FROM decisions;')"
 compose down >/dev/null 2>&1
 compose up -d --no-build --quiet-pull >/dev/null 2>&1 || true
@@ -206,7 +263,7 @@ expect "decision rows kept across restart" "$before" "$(sql 'SELECT COUNT(*) FRO
 expect "API key still works after restart" 200 "$(chat "$API_KEY" local-small)"
 if compose run --rm --no-deps migrate >/dev/null 2>&1; then pass "re-running migrate succeeds"; else fail "re-running migrate failed"; fi
 
-echo "== 9. Failed migration keeps the gateway down =="
+echo "== 10. Failed migration keeps the gateway down =="
 compose down >/dev/null 2>&1
 export AICP_POSTGRES_PASSWORD="wrong-password"
 compose up -d --no-build >/dev/null 2>&1 || true

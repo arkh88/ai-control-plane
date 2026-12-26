@@ -25,6 +25,11 @@ COPY --chown=appuser:appuser app/ ./app/
 # the same file from the Compose mount).
 COPY --chown=appuser:appuser policies/data.json ./policies/data.json
 
+# The other bundle sources, so the gateway can check at startup that its
+# files match AICP_EXPECTED_POLICY_REVISION (app/policy_bundle.py).
+COPY --chown=appuser:appuser policies/model_access.rego ./policies/model_access.rego
+COPY --chown=appuser:appuser opa/system_authz.rego ./opa/system_authz.rego
+
 # Database migrations, run by the one-shot migrate service.
 COPY --chown=appuser:appuser alembic.ini ./
 COPY --chown=appuser:appuser alembic/ ./alembic/
