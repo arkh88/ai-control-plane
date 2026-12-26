@@ -1,6 +1,5 @@
 """Security regression tests for gateway access controls."""
 
-import hashlib
 import json
 
 import httpx
@@ -13,14 +12,8 @@ from app.provider_client import get_provider_client
 
 client = TestClient(app)
 
-TEST_KEY = "day14-test-credential-only"
 
-
-def key_digest(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def auth_headers(key: str = TEST_KEY) -> dict[str, str]:
+def auth_headers(key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
@@ -30,6 +23,13 @@ def payload(model: str = "local-small") -> dict:
         "messages": [{"role": "user", "content": "Security test"}],
         "stream": False,
     }
+
+
+@pytest.fixture
+def demo_key(credentials) -> str:
+    """A database-format API key for demo-app."""
+
+    return credentials.issue("demo-app")
 
 
 @pytest.fixture
@@ -43,12 +43,6 @@ def security_lab(monkeypatch):
         require_application,
         raising=False,
     )
-
-    monkeypatch.setenv(
-        "AICP_API_KEY_SHA256",
-        key_digest(TEST_KEY),
-    )
-    monkeypatch.setenv("AICP_APP_ID", "demo-app")
 
     provider_calls = []
 
@@ -99,11 +93,11 @@ def security_lab(monkeypatch):
 
 
 # 1. Positive control: authentication and routing succeed.
-def test_valid_key_forwards_once(security_lab):
+def test_valid_key_forwards_once(security_lab, demo_key):
     response = client.post(
         "/v1/chat/completions",
         json=payload(),
-        headers=auth_headers(),
+        headers=auth_headers(demo_key),
     )
 
     assert response.status_code == 200
@@ -134,62 +128,53 @@ def test_wrong_key_never_reaches_provider(security_lab):
 
 
 # 4. Unsupported authentication schemes are rejected.
-def test_basic_auth_cannot_bypass_bearer(security_lab):
+def test_basic_auth_cannot_bypass_bearer(security_lab, demo_key):
     response = client.post(
         "/v1/chat/completions",
         json=payload(),
-        headers={"Authorization": f"Basic {TEST_KEY}"},
+        headers={"Authorization": f"Basic {demo_key}"},
     )
 
     assert response.status_code == 401
     assert security_lab == []
 
 
-# 5. Missing trusted configuration must fail closed.
-def test_missing_auth_config_fails_closed(security_lab, monkeypatch):
-    monkeypatch.delenv(
-        "AICP_API_KEY_SHA256",
-        raising=False,
-    )
+# 5. A credential lookup failure must fail closed.
+def test_credential_lookup_failure_fails_closed(security_lab, demo_key, credentials):
+    credentials.fail = True
 
     response = client.post(
         "/v1/chat/completions",
         json=payload(),
-        headers=auth_headers(),
+        headers=auth_headers(demo_key),
     )
 
     assert response.status_code == 503
     assert security_lab == []
 
 
-# 6. A previous key stops working after configured rotation.
-def test_old_key_rejected_after_rotation(security_lab, monkeypatch):
-    monkeypatch.setenv(
-        "AICP_API_KEY_SHA256",
-        key_digest("replacement-test-key"),
-    )
+# 6. A revoked key stops working on the next request.
+def test_revoked_key_rejected(security_lab, demo_key, credentials):
+    credentials.revoke(demo_key)
 
     response = client.post(
         "/v1/chat/completions",
         json=payload(),
-        headers=auth_headers(),
+        headers=auth_headers(demo_key),
     )
 
     assert response.status_code == 401
     assert security_lab == []
 
 
-# 7. A valid key with no model permissions is denied.
-def test_unknown_application_denied(security_lab, monkeypatch):
-    monkeypatch.setenv(
-        "AICP_APP_ID",
-        "unregistered-app",
-    )
+# 7. A valid key for an application with no model permissions is denied.
+def test_unknown_application_denied(security_lab, credentials):
+    unregistered_key = credentials.issue("unregistered-app")
 
     response = client.post(
         "/v1/chat/completions",
         json=payload(),
-        headers=auth_headers(),
+        headers=auth_headers(unregistered_key),
     )
 
     assert response.status_code == 403
@@ -199,12 +184,13 @@ def test_unknown_application_denied(security_lab, monkeypatch):
 # 8. A caller cannot impersonate another application.
 def test_spoofed_identity_cannot_access_restricted_model(
     security_lab,
+    demo_key,
 ):
     response = client.post(
         "/v1/chat/completions",
         json=payload("restricted-small"),
         headers={
-            **auth_headers(),
+            **auth_headers(demo_key),
             "X-Application-ID": "finance-assistant",
         },
     )

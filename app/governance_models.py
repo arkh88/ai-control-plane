@@ -81,6 +81,11 @@ class ApiCredential(Base):
         nullable=False,
         server_default=func.current_timestamp(),
     )
+    # NULL means the key does not expire.
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
 
     application: Mapped[Application] = relationship(back_populates="credentials")
 

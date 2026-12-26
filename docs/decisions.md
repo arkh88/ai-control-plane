@@ -29,6 +29,8 @@
 | ADR-011 | Re-scope sessions 31–60 to a production-ready single-organization MVP | Approved — active plan | Follow [`production-30-day-plan.md`](production-30-day-plan.md); classification deferred to v0.2 |
 | ADR-012 | One-shot migration service; PostgreSQL is the sole evidence store; development data discarded | Implemented (P2) | Compose smoke test in CI (P3) |
 | ADR-013 | `policies/data.json` is the single source of truth for model access; tests use real OPA | Implemented (P6) | Signed OPA bundles (P11); database-backed applications (P8) |
+| ADR-014 | OPA's REST API is read-only: only the gateway's endpoints are allowed | Implemented (P7) | Bundle signing (P11) |
+| ADR-015 | API keys live in the database: `aicp_<credential_id>_<secret>`, digest only, identity from the row | Implemented (P8) | Revoke, rotate and list commands (P9); admin authentication (P10) |
 
 ---
 
@@ -380,3 +382,91 @@ silently, and gateway tests never ran the real policy.
   editing without rebuilding is caught by the smoke test, not prevented.
   Signed policy bundles (P11) replace the mount.
 - Applications and keys are still configured outside the database (P8).
+
+---
+
+## ADR-014 — OPA's REST API Restricted to the Gateway's Read Endpoints
+
+**Recorded:** 2026-12-25
+**Status:** Implemented (P7 / Day 37)
+
+### Context
+
+While writing the threat model (`docs/threat-model.md`, threat T3), a test showed that
+any container on the Compose network could change access decisions with one
+unauthenticated `PUT /v1/data/aicp/model_access/...`: `demo-app` was granted
+`restricted-small` and OPA immediately allowed it. `read_only: true` does not prevent
+this, because OPA keeps policy and data in memory.
+
+### Decision
+
+- OPA runs with `--authorization=basic` and loads `opa/system_authz.rego`
+  (`package system.authz`, default deny).
+- Allowed: `POST /v1/data/aicp/authz/decision`, `GET /v1/data/aicp/authz/policy_version`,
+  `GET /v1/data/aicp/model_access` (smoke-test drift check) and `GET /health`.
+  Everything else, including every write and broad reads of `/v1/data` or `/v1/policies`,
+  returns 401.
+- The test OPA (`tests/opa_server.py`) runs with the same access policy, so gateway
+  tests fail if the gateway starts using an endpoint OPA refuses.
+- Rego tests cover allowed and refused calls. The Compose smoke test asserts that a
+  runtime data write returns 401.
+
+### Limitations
+
+- Callers are not authenticated, only restricted by endpoint: any container on the
+  network can still *query* decisions. Token authentication can be added with bundles (P11).
+- Anyone who can edit the mounted `policies/` directory on the host still controls policy
+  (threat boundary B4).
+
+---
+
+## ADR-015 — Database-Backed Application API Keys
+
+**Recorded:** 2026-12-26
+**Status:** Implemented (P8 / Day 38)
+
+### Context
+
+Until P8 the gateway accepted exactly one key, configured as `AICP_API_KEY_SHA256`, and
+took the caller's identity from `AICP_APP_ID`. Every client shared that identity. A leaked
+key could not be revoked without restarting the gateway with new configuration, and keys
+could not expire (threat T1). The `applications` and `api_credentials` tables had existed
+since Day 25 but were never read.
+
+### Decision
+
+- **Key format:** `aicp_<credential_id>_<secret>`. The credential ID is 16 hex characters
+  and is not secret. The secret is `secrets.token_urlsafe(32)`, 256 bits.
+- **Storage:** only `sha256(key)` is stored, in `api_credentials.key_sha256`. The key is
+  printed once by `python -m app.cli issue-key <application_id>`.
+- **Lookup:** the gateway parses the credential ID and reads one row, joined to its
+  application. A malformed key gets 401 without a database query. Digests are compared
+  with `hmac.compare_digest`. When no row exists, the comparison runs against a fixed
+  dummy digest, so unknown and known IDs take the same code path.
+- **Usable only if** the credential is active, the application is active, and
+  `expires_at` (new in migration `0005_credential_expiry`; NULL means no expiry) is in
+  the future. These are checked on every request, so revocation takes effect on the next
+  request.
+- **Identity** is the row's `application_id`, never anything in the request.
+- **Failures:** every authentication failure returns the same 401 body. A credential
+  lookup failure returns 503 (`Gateway authentication unavailable.`) and the provider is
+  not called.
+- **`issue-key` refuses** applications that are not in `policies/data.json`, since OPA
+  would deny them anyway. It also refuses inactive applications. If an application row
+  doesn't exist yet, the command creates it.
+- `AICP_API_KEY_SHA256` and `AICP_APP_ID` are removed. An old `.env` that still sets
+  them is ignored.
+
+### Alternatives considered
+
+- **Slow hash (Argon2, bcrypt):** not needed. The secret is 256 random bits, not a
+  password, and a slow hash would add latency to every request.
+- **Scanning all digests without an ID:** rejected. It costs O(n) per request, and
+  keys can't be named in logs or revoked individually.
+
+### Limitations
+
+- Revocation and rotation need SQL until the P9 commands exist.
+- There is no rate limit on failed attempts (P12). The 256-bit secret makes guessing
+  impractical, but failed lookups still reach the database.
+- Evidence records the application, not the credential ID (P13).

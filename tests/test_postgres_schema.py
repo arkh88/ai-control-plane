@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,10 +13,12 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, insert, inspect, select, text
+from sqlalchemy import delete, func, insert, inspect, select, text, update
 
 from alembic import command
 from app.async_decision_repository import AsyncDecisionRepository
+from app.cli import issue_key
+from app.credentials import DatabaseCredentialStore
 from app.evidence import EvidenceRecord, get_evidence_store
 from app.governance_db import (
     create_async_governance_engine,
@@ -46,7 +49,7 @@ if os.getenv("AICP_POSTGRES_TESTS") != "1":
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "0004_governance_decisions"
+HEAD = "0005_credential_expiry"
 
 
 @pytest.fixture(scope="module")
@@ -650,3 +653,48 @@ def test_async_gateway_postgres_outage_and_recovery(
                 )
 
         asyncio.run(broken_engine.dispose())
+
+
+def test_postgres_issued_key_authenticates_until_revoked(postgres_engine):
+    """P8: issue-key writes a credential the gateway's store can read."""
+
+    issued = issue_key(postgres_engine, "finance-assistant", expires_in_days=1)
+
+    async def read():
+        engine = create_async_governance_engine(database_url_from_env())
+        try:
+            return await DatabaseCredentialStore(engine).get(issued.credential_id)
+        finally:
+            await engine.dispose()
+
+    try:
+        stored = asyncio.run(read())
+
+        assert stored.application_id == "finance-assistant"
+        assert stored.key_sha256 == issued.key_sha256
+        # PostgreSQL keeps the time zone.
+        assert stored.expires_at.tzinfo is not None
+        assert stored.usable_at(datetime.now(UTC))
+        assert not stored.usable_at(datetime.now(UTC) + timedelta(days=2))
+
+        with postgres_engine.begin() as connection:
+            connection.execute(
+                update(ApiCredential)
+                .where(ApiCredential.credential_id == issued.credential_id)
+                .values(is_active=False)
+            )
+
+        assert not asyncio.run(read()).usable_at(datetime.now(UTC))
+
+    finally:
+        with postgres_engine.begin() as connection:
+            connection.execute(
+                delete(ApiCredential).where(
+                    ApiCredential.application_id == "finance-assistant"
+                )
+            )
+            connection.execute(
+                delete(Application).where(
+                    Application.application_id == "finance-assistant"
+                )
+            )

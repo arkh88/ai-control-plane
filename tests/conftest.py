@@ -1,14 +1,14 @@
 """Shared pytest fixtures for gateway integration tests."""
 
-import hashlib
 import os
 
 import httpx
 import pytest
-from fakes import InMemoryEvidenceWriter
+from fakes import InMemoryCredentialStore, InMemoryEvidenceWriter
 from opa_server import OPAServer
 
 from app.auth import ApplicationIdentity, require_application
+from app.credentials import get_credential_store
 from app.evidence import get_evidence_store
 from app.main import app as gateway_app
 from app.mock_provider import app as mock_app
@@ -23,12 +23,6 @@ def gateway_settings(monkeypatch):
     Individual tests may override or delete these variables to exercise
     fail-closed configuration handling.
     """
-
-    monkeypatch.setenv(
-        "AICP_API_KEY_SHA256",
-        hashlib.sha256(b"pytest-default-key").hexdigest(),
-    )
-    monkeypatch.setenv("AICP_APP_ID", "test-app")
 
     # The lifespan builds a PostgreSQL engine at startup. Building it
     # does not connect, so placeholders are enough for unit tests.
@@ -59,8 +53,20 @@ def evidence():
     return InMemoryEvidenceWriter()
 
 
+@pytest.fixture
+def credentials():
+    """The in-memory credential store behind real authentication.
+
+    Most tests skip authentication (identity "test-app"). Tests that
+    remove the require_application override authenticate against this
+    store with keys from credentials.issue(...).
+    """
+
+    return InMemoryCredentialStore()
+
+
 @pytest.fixture(autouse=True)
-def use_mock_provider(gateway_settings, evidence, opa_server):
+def use_mock_provider(gateway_settings, evidence, credentials, opa_server):
     """Keep gateway tests independent of Docker networking."""
 
     async def override_provider_client():
@@ -94,6 +100,7 @@ def use_mock_provider(gateway_settings, evidence, opa_server):
     gateway_app.dependency_overrides[require_application] = override_application
 
     gateway_app.dependency_overrides[get_evidence_store] = lambda: evidence
+    gateway_app.dependency_overrides[get_credential_store] = lambda: credentials
     yield
 
     gateway_app.dependency_overrides.clear()

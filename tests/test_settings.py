@@ -1,7 +1,5 @@
 """Startup configuration is validated once and fails closed."""
 
-import hashlib
-
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -9,16 +7,12 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.settings import load_settings
 
-VALID_DIGEST = hashlib.sha256(b"settings-test-key").hexdigest()
-
 
 def test_valid_configuration_loads(monkeypatch):
-    monkeypatch.setenv("AICP_API_KEY_SHA256", VALID_DIGEST)
     monkeypatch.setenv("AICP_POLICY_TIMEOUT_SECONDS", "1.5")
 
     settings = load_settings()
 
-    assert settings.api_key_sha256 == VALID_DIGEST
     assert settings.policy_timeout_seconds == 1.5
     assert settings.opa_url == "http://opa:8181"
 
@@ -26,8 +20,8 @@ def test_valid_configuration_loads(monkeypatch):
 @pytest.mark.parametrize(
     ("variable", "value"),
     [
-        ("AICP_API_KEY_SHA256", "not-a-sha256-digest"),
-        ("AICP_APP_ID", "bad app id!"),
+        ("MOCK_PROVIDER_URL", "file:///etc/passwd"),
+        ("AICP_POLICY_TIMEOUT_SECONDS", "999"),
         ("OPA_URL", "ftp://opa:8181"),
         ("AICP_PROVIDER_TIMEOUT_SECONDS", "0"),
     ],
@@ -43,17 +37,20 @@ def test_invalid_value_is_rejected_by_name(monkeypatch, variable, value):
     assert value not in str(error.value)
 
 
-def test_missing_api_key_digest_is_rejected(monkeypatch):
-    monkeypatch.delenv("AICP_API_KEY_SHA256", raising=False)
+def test_api_keys_are_not_configuration(monkeypatch):
+    # P8: keys live in the database. An old .env value is ignored.
+    monkeypatch.setenv("AICP_API_KEY_SHA256", "0" * 64)
 
-    with pytest.raises(RuntimeError, match="AICP_API_KEY_SHA256"):
-        load_settings()
+    settings = load_settings()
+
+    assert not hasattr(settings, "api_key_sha256")
+    assert not hasattr(settings, "app_id")
 
 
 def test_invalid_configuration_stops_startup(monkeypatch):
-    monkeypatch.setenv("AICP_API_KEY_SHA256", "invalid")
+    monkeypatch.setenv("OPA_URL", "not-a-url")
 
-    with pytest.raises(RuntimeError, match="AICP_API_KEY_SHA256"):
+    with pytest.raises(RuntimeError, match="OPA_URL"):
         with TestClient(app):
             pass
 

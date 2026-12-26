@@ -1,13 +1,13 @@
-**Current checkpoint:** P6 (Day 36) complete; P7 (Day 37) next — see [production-30-day-plan.md](production-30-day-plan.md).
+**Current checkpoint:** P8 (Day 38) complete; P9 (Day 39) next — see [production-30-day-plan.md](production-30-day-plan.md).
 
 | Metric | Value |
 | --- | --- |
-| Development sessions completed | 36 / 60 |
-| Remaining sessions | 24 |
-| Standard Python tests | 180 passing (real OPA; in-memory evidence fake) |
-| PostgreSQL integration tests | 10 passing |
-| Rego tests | 14 passing |
-| Alembic revision | 0004_governance_decisions |
+| Development sessions completed | 38 / 60 |
+| Remaining sessions | 22 |
+| Standard Python tests | 210 passing (real OPA; in-memory evidence and credential fakes) |
+| PostgreSQL integration tests | 11 passing |
+| Rego tests | 20 passing (model access 14, OPA API access 6) |
+| Alembic revision | 0005_credential_expiry |
 | Active runtime evidence backend | Native async PostgreSQL only (SQLite code removed, P5) |
 | Historical SQLite evidence | Discarded — development data only (ADR-012) |
 | Allow request | HTTP 200; committed PostgreSQL evidence |
@@ -15,11 +15,13 @@
 | PostgreSQL outage | HTTP 503; zero provider calls |
 | PostgreSQL recovery | HTTP 200; evidence committed |
 | SQLite evidence code | Removed from app and gateway tests (P5) |
-| Architecture decisions | ADR-009 to ADR-013 |
+| Architecture decisions | ADR-009 to ADR-015 |
 | Fresh `docker compose up` | migrate exits 0; allow 200, deny 403, unknown model 404, bad key 401 |
-| Compose smoke test | 22 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
+| Compose smoke test | 35 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
+| Authentication | Database-backed keys `aicp_<id>_<secret>`; revocation and expiry per request (ADR-015) |
+| Threat model | v1 in `docs/threat-model.md`: 14 threats; 3 release blockers open (T5, T9, T11) |
 | Model-access data | Single source: `policies/data.json` (ADR-013) |
-| Next session | P7 (Day 37): buffer; one-page threat model v1 |
+| Next session | P9 (Day 39): admin CLI — revoke, rotate, list keys |
 
 ## Completed milestones
 
@@ -45,6 +47,8 @@
 | 34 (P4) | Typed settings validated at startup; shared OPA/provider clients; `/health/ready` | 163 Python tests; 21 smoke checks; bad config stops startup |
 | 35 (P5) | SQLite evidence path, backend switch and sync repository removed; in-memory test fake; README rewritten | 158 Python tests; PostgreSQL 10/10; smoke 21/21; README Quick start verified |
 | 36 (P6) | `policies/data.json` single source for models, routes and grants; gateway tests use real OPA; pinned OPA in CI | 180 Python tests; Rego 14/14; PostgreSQL 10/10; smoke 22/22; edit-one-file and drift tests |
+| 37 (P7) | Threat model v1; OPA REST API made read-only (T3 fixed); whitespace check in CI | Rego 20/20; smoke 23/23; write attack proven before and blocked after |
+| 38 (P8) | Database-backed API keys; `issue-key` command; migration 0005; env key removed | 210 tests; PostgreSQL 11/11; smoke 35/35; revoked and expired keys return 401 |
 ## Confirmed functional design from reported work
 
 - HTTP API uses FastAPI and Pydantic, including `/health/live` and `POST /v1/chat/completions`.
@@ -276,6 +280,44 @@ Proof: granting demo-app restricted-small in data.json alone flips 2 gateway tes
 Developer note: gateway tests now need the opa binary (macOS: brew install opa).
 Known issues: data.json is copied into the image and mounted into OPA (bundles in P11).
 Next task: P7 — buffer; one-page threat model v1.
+```
+
+### Day 37 / P7 handoff
+
+```text
+Date: 2026-12-25
+Day: 37 (P7, buffer)
+Goal: Threat model v1, and spend buffer time on what it finds.
+Implemented: docs/threat-model.md (assets, actors, trust boundaries B1-B4, threats
+             T1-T14 with status and planned session).
+Finding fixed (T3): any container on the Compose network could rewrite OPA data with an
+             unauthenticated PUT (demo-app gained restricted-small). Now OPA runs with
+             --authorization=basic and opa/system_authz.rego (read endpoints only); the
+             same access policy is used by the test OPA; 6 Rego tests; smoke check
+             "OPA refuses runtime data writes" (fails with 204 if the protection is removed).
+Housekeeping: trailing whitespace and missing final newlines fixed; .editorconfig;
+             scripts/check_text_files.sh runs in CI.
+Tests passing: 180 passed, 1 skipped; Rego 20/20; PostgreSQL 10/10; smoke 23/23.
+Release blockers open: T5 evidence tampering (P15-P17), T11 no TLS (P23),
+             T9 no body/rate limits (P12).
+Next task: P8 — database-backed API keys (credential ID + secret, revocation, expiry).
+```
+
+### Day 38 / P8 handoff
+
+```text
+Date: 2026-12-26
+Day: 38 (P8)
+Goal: Replace the single environment-variable key with per-application database keys.
+Implemented: app/credentials.py (format aicp_<credential_id>_<secret>, DatabaseCredentialStore);
+             app/auth.py (lookup by ID, constant-time digest check, active/expiry checks,
+             identity from the row, 503 on lookup failure); app/cli.py issue-key;
+             migration 0005_credential_expiry; AICP_API_KEY_SHA256 / AICP_APP_ID removed.
+Also: P7 docs that missed the P7 merge (ADR-014, P7 handoff, README OPA notes).
+Tests passing: 210 passed, 1 skipped; PostgreSQL 11/11; Rego 20/20; smoke 35/35.
+Verified: tests fail (7) if revocation and expiry checks are removed.
+Open: revoke/rotate need SQL until P9; no rate limit on failed attempts (P12).
+Next task: P9 — admin CLI: revoke, rotate, list keys; seed applications.
 ```
 
 ## Weekly review checklist

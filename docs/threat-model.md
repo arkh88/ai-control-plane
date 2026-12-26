@@ -50,7 +50,7 @@ Status: **Mitigated** (control in place and tested) · **Partial** · **Open** (
 
 | ID | Threat (boundary) | Current control and evidence | Status | Next |
 | --- | --- | --- | --- | --- |
-| T1 | Stolen or guessed API key (B1) | 256-bit random key, SHA-256 digest only, `hmac.compare_digest`; 401 without detail | Partial: one key, no revocation, rotation or expiry | P8, P9 |
+| T1 | Stolen or guessed API key (B1) | Per-application keys in the database (P8): 256-bit secret, SHA-256 digest only, lookup by credential ID, `hmac.compare_digest`; revocation and expiry checked on every request; one 401 for every failure | Partial: revocation needs SQL until the CLI (P9); no rate limit on guessing (P12) | P9, P12 |
 | T2 | App claims another identity via headers or body (B1) | Identity derived from the key only; `test_spoofed_identity_header_is_ignored`, `test_spoofed_identity_cannot_access_restricted_model` | Mitigated | — |
 | T3 | Rewrite OPA policy or data at runtime via its REST API (B2) | **Fixed in P7:** `opa/system_authz.rego` (`--authorization=basic`) allows only the decision, policy-version, data-read and health endpoints; writes get 401; Rego tests plus smoke check `OPA refuses runtime data writes` | Mitigated | Bundles P11 |
 | T4 | Malicious policy or `data.json` change (B3) | PR plus required CI; strict data schema; contract tests; ADR-013 | Partial: no review requirement (solo); OPA serves the mounted file, not a signed artifact | P11 |
