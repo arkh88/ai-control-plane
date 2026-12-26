@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 
+from app.admin_api import router as admin_router
 from app.auth import ApplicationIdentity, require_application
 from app.evidence import (
     AsyncEvidenceWriter,
@@ -87,6 +88,8 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+app.include_router(admin_router)
 
 
 @app.middleware("http")

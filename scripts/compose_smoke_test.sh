@@ -58,6 +58,11 @@ chat() { # chat <api-key> <model>  -> prints HTTP status
 
 sql() { compose exec -T postgres psql -U aicp -d aicp -tAc "$1"; }
 
+admin() { # admin <method> <path> <key>  -> prints HTTP status
+  curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X "$1" "$BASE_URL$2" \
+    -H "Authorization: Bearer $3" || true
+}
+
 cli() { compose exec -T gateway python -m app.cli "$@" 2>/dev/null; }
 issue_key() { cli issue-key "$@"; }
 credential_id() { cut -d_ -f2 <<<"$1"; }
@@ -91,7 +96,7 @@ if wait_for_gateway; then pass "gateway is live"; else fail "gateway did not bec
 expect "migrate service exit code" 0 "$(exit_code migrate)"
 expect "migrate seeds applications from data.json" 3 "$(sql 'SELECT COUNT(*) FROM applications WHERE is_active;')"
 expect "migrate seeds models from data.json" 2 "$(sql 'SELECT COUNT(*) FROM models WHERE is_active;')"
-expect "schema at latest revision" "0006_credential_revoked_at" "$(sql 'SELECT version_num FROM alembic_version;')"
+expect "schema at latest revision" "0007_admin_credentials" "$(sql 'SELECT version_num FROM alembic_version;')"
 expect "readiness with all dependencies up" 200 "$(ready_status)"
 # The gateway's route table and OPA must use the same policies/data.json.
 data_match=$(compose exec -T gateway python -c '
@@ -160,7 +165,26 @@ expect "deactivated application's key returns 401" 401 "$(chat "$API_KEY" local-
 cli activate-application demo-app >/dev/null || true
 expect "reactivated application's key returns 200" 200 "$(chat "$API_KEY" local-small)"
 
-echo "== 6. Database outage fails closed, then recovers =="
+echo "== 6. Administrator keys are a separate credential type =="
+ADMIN_KEY="$(cli issue-admin-key smoke-admin --role admin || true)"
+AUDITOR_KEY="$(cli issue-admin-key smoke-auditor --role auditor || true)"
+if [[ "$ADMIN_KEY" =~ ^aicpadm_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$ ]]; then pass "issue-admin-key prints a well-formed key"; else fail "issue-admin-key output malformed"; fi
+TARGET_KEY="$(issue_key demo-app || true)"
+TARGET_ID="$(credential_id "$TARGET_KEY")"
+expect "no key on admin route returns 401" 401 "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$BASE_URL/admin/v1/whoami" || true)"
+expect "application key on admin route returns 401" 401 "$(admin GET /admin/v1/whoami "$TARGET_KEY")"
+expect "application key cannot revoke" 401 "$(admin POST "/admin/v1/credentials/$TARGET_ID/revoke" "$TARGET_KEY")"
+expect "admin key for inference returns 401" 401 "$(chat "$ADMIN_KEY" local-small)"
+expect "auditor can list credentials" 200 "$(admin GET /admin/v1/credentials "$AUDITOR_KEY")"
+expect "auditor cannot revoke (403)" 403 "$(admin POST "/admin/v1/credentials/$TARGET_ID/revoke" "$AUDITOR_KEY")"
+expect "target key still works" 200 "$(chat "$TARGET_KEY" local-small)"
+expect "admin revokes over HTTP" 200 "$(admin POST "/admin/v1/credentials/$TARGET_ID/revoke" "$ADMIN_KEY")"
+expect "revoked key returns 401 on the next request" 401 "$(chat "$TARGET_KEY" local-small)"
+cli revoke-admin-key "$(cut -d_ -f2 <<<"$ADMIN_KEY")" >/dev/null || true
+expect "revoked admin key returns 401" 401 "$(admin GET /admin/v1/whoami "$ADMIN_KEY")"
+expect "admin digests only, never keys" 0 "$(sql "SELECT COUNT(*) FROM admin_credentials WHERE key_sha256 LIKE 'aicp%';")"
+
+echo "== 7. Database outage fails closed, then recovers =="
 compose stop postgres >/dev/null 2>&1
 expect "allowed model with database down returns 503" 503 "$(chat "$API_KEY" local-small)"
 expect "readiness with database down" 503 "$(ready_status)"
@@ -173,7 +197,7 @@ for _ in $(seq 1 30); do
 done
 expect "allowed model after recovery returns 200" 200 "$recovered"
 expect "readiness after recovery" 200 "$(ready_status)"
-echo "== 7. Restart keeps evidence and keys; migrations are idempotent =="
+echo "== 8. Restart keeps evidence and keys; migrations are idempotent =="
 before="$(sql 'SELECT COUNT(*) FROM decisions;')"
 compose down >/dev/null 2>&1
 compose up -d --no-build --quiet-pull >/dev/null 2>&1 || true
@@ -182,7 +206,7 @@ expect "decision rows kept across restart" "$before" "$(sql 'SELECT COUNT(*) FRO
 expect "API key still works after restart" 200 "$(chat "$API_KEY" local-small)"
 if compose run --rm --no-deps migrate >/dev/null 2>&1; then pass "re-running migrate succeeds"; else fail "re-running migrate failed"; fi
 
-echo "== 8. Failed migration keeps the gateway down =="
+echo "== 9. Failed migration keeps the gateway down =="
 compose down >/dev/null 2>&1
 export AICP_POSTGRES_PASSWORD="wrong-password"
 compose up -d --no-build >/dev/null 2>&1 || true

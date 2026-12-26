@@ -23,7 +23,17 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.governance_models import ApiCredential, Application
 
-KEY_PATTERN = re.compile(r"aicp_([0-9a-f]{16})_([A-Za-z0-9_-]{43})")
+# Application keys start with "aicp_", administrator keys with "aicpadm_"
+# (app/admin_auth.py). Each parser accepts only its own prefix, so one kind
+# of key can never authenticate as the other.
+APPLICATION_KEY_PREFIX = "aicp"
+
+
+def key_pattern(prefix: str) -> re.Pattern[str]:
+    return re.compile(rf"{prefix}_([0-9a-f]{{16}})_([A-Za-z0-9_-]{{43}})")
+
+
+KEY_PATTERN = key_pattern(APPLICATION_KEY_PREFIX)
 
 
 @dataclass(frozen=True)
@@ -71,11 +81,11 @@ def key_digest(api_key: str) -> str:
     return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
 
 
-def generate_api_key() -> IssuedKey:
+def generate_api_key(prefix: str = APPLICATION_KEY_PREFIX) -> IssuedKey:
     """Create a new key. The caller stores only ``key_sha256``."""
 
     credential_id = secrets.token_hex(8)
-    api_key = f"aicp_{credential_id}_{secrets.token_urlsafe(32)}"
+    api_key = f"{prefix}_{credential_id}_{secrets.token_urlsafe(32)}"
 
     return IssuedKey(
         credential_id=credential_id,
@@ -84,10 +94,13 @@ def generate_api_key() -> IssuedKey:
     )
 
 
-def parse_credential_id(api_key: str) -> str | None:
+def parse_credential_id(
+    api_key: str,
+    pattern: re.Pattern[str] = KEY_PATTERN,
+) -> str | None:
     """Return the credential ID if the key is well formed, else None."""
 
-    match = KEY_PATTERN.fullmatch(api_key)
+    match = pattern.fullmatch(api_key)
     return match.group(1) if match else None
 
 
