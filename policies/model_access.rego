@@ -49,8 +49,19 @@ reason := "ALLOW" if {
 # Version of the model-access policy contract.
 policy_version := "model-access/v1"
 
+# Content digest of the loaded bundle, from its .manifest (see
+# app/policy_bundle.py). "unbundled" when loaded from plain files, as in
+# `opa test`; the gateway refuses decisions from an unbundled policy.
+default policy_revision := "unbundled"
+
+policy_revision := revision if {
+    some name
+    revision := data.system.bundles[name].manifest.revision
+}
+
 decision := {
     "allow": allow,
     "reason": reason,
     "policy_version": policy_version,
+    "policy_revision": policy_revision,
 }

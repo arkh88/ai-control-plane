@@ -12,6 +12,7 @@ test_decision_query_allowed if {
 # 2. Readiness and health reads are allowed.
 test_readiness_and_health_allowed if {
     authz.allow with input as {"method": "GET", "path": ["v1", "data", "aicp", "authz", "policy_version"]}
+    authz.allow with input as {"method": "GET", "path": ["v1", "data", "aicp", "authz", "policy_revision"]}
     authz.allow with input as {"method": "GET", "path": ["health"]}
 }
 
@@ -37,4 +38,10 @@ test_broad_reads_denied if {
 test_other_endpoints_denied if {
     not authz.allow with input as {"method": "POST", "path": ["v1", "query"]}
     not authz.allow with input as {"method": "POST", "path": ["v1", "data", "aicp", "authz", "allow"]}
+}
+
+# 7. Bundle metadata and OPA's own data stay private.
+test_system_data_denied if {
+    not authz.allow with input as {"method": "GET", "path": ["v1", "data", "system", "bundles"]}
+    not authz.allow with input as {"method": "PUT", "path": ["v1", "data", "aicp", "authz", "policy_revision"]}
 }
