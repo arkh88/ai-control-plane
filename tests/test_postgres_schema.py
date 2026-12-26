@@ -60,7 +60,7 @@ if os.getenv("AICP_POSTGRES_TESTS") != "1":
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "0007_admin_credentials"
+HEAD = "0008_decision_policy_revision"
 
 
 @pytest.fixture(scope="module")
@@ -291,6 +291,7 @@ def test_async_postgres_decision_round_trip(postgres_engine):
         outcome="allow",
         reason="ALLOW",
         policy_version="model-access/v1",
+        policy_revision="sha256:" + "a" * 64,
     )
 
     async def scenario():
@@ -305,6 +306,8 @@ def test_async_postgres_decision_round_trip(postgres_engine):
             assert saved is not None
             assert saved.evidence_id == record.evidence_id
             assert saved.outcome == "allow"
+            # P11: the bundle revision that decided is stored with the row.
+            assert saved.policy_revision == "sha256:" + "a" * 64
             assert saved.control_ids == (
                 "AICP-AC-001",
                 "AICP-EV-001",

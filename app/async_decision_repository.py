@@ -31,6 +31,7 @@ class StoredDecision:
     policy_ref: str
     policy_version: str
     control_ids: tuple[str, ...]
+    policy_revision: str | None = None
 
 
 class AsyncDecisionRepository:
@@ -62,6 +63,7 @@ class AsyncDecisionRepository:
                         reason=record.reason,
                         policy_ref=record.policy_ref,
                         policy_version=record.policy_version,
+                        policy_revision=record.policy_revision,
                         control_ids=control_ids,
                     )
                 )
@@ -102,6 +104,7 @@ class AsyncDecisionRepository:
                 policy_ref=row["policy_ref"],
                 policy_version=row["policy_version"],
                 control_ids=tuple(row["control_ids"]),
+                policy_revision=row["policy_revision"],
             )
 
         except (SQLAlchemyError, ValueError, TypeError) as exc:

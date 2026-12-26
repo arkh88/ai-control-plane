@@ -14,7 +14,8 @@ test_demo_local_allowed if {
     result == {
         "allow": true,
         "reason": "ALLOW",
-        "policy_version": "model-access/v1"
+        "policy_version": "model-access/v1",
+        "policy_revision": "unbundled"
     }
 }
 
@@ -28,7 +29,8 @@ test_demo_restricted_denied if {
     result == {
         "allow": false,
         "reason": "MODEL_NOT_ALLOWED",
-        "policy_version": "model-access/v1"
+        "policy_version": "model-access/v1",
+        "policy_revision": "unbundled"
     }
 }
 
@@ -42,7 +44,8 @@ test_finance_restricted_allowed if {
     result == {
         "allow": true,
         "reason": "ALLOW",
-        "policy_version": "model-access/v1"
+        "policy_version": "model-access/v1",
+        "policy_revision": "unbundled"
     }
 }
 
@@ -80,7 +83,8 @@ test_unknown_model_denied if {
     result == {
         "allow": false,
         "reason": "MODEL_NOT_REGISTERED",
-        "policy_version": "model-access/v1"
+        "policy_version": "model-access/v1",
+        "policy_revision": "unbundled"
     }
 }
 
@@ -94,7 +98,8 @@ test_unknown_application_denied if {
     result == {
         "allow": false,
         "reason": "UNKNOWN_APPLICATION",
-        "policy_version": "model-access/v1"
+        "policy_version": "model-access/v1",
+        "policy_revision": "unbundled"
     }
 }
 
@@ -164,4 +169,19 @@ test_unlisted_model_is_not_registered if {
 
     result.allow == false
     result.reason == "MODEL_NOT_REGISTERED"
+}
+
+# The revision comes from the loaded bundle's manifest.
+test_policy_revision_from_bundle_manifest if {
+    result := authz.decision with input as {
+        "application_id": "demo-app",
+        "model_id": "local-small",
+    }
+        with data.system.bundles as {"policy-bundle.tar.gz": {"manifest": {"revision": "sha256:test"}}}
+
+    result.policy_revision == "sha256:test"
+}
+
+test_policy_revision_without_bundle_is_unbundled if {
+    authz.policy_revision == "unbundled"
 }

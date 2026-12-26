@@ -10,7 +10,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "0001_governance_baseline"
-HEAD = "0007_admin_credentials"
+HEAD = "0008_decision_policy_revision"
 
 
 def migration_config(connection=None):
@@ -27,11 +27,17 @@ def test_baseline_is_current_migration_head():
 
     scripts = ScriptDirectory.from_config(migration_config())
 
-    # The latest migration must be P10's administrator credentials revision.
+    # The latest migration must be P11's decision policy revision.
     assert scripts.get_current_head() == HEAD
 
+    # Migration 0008 must come after 0007.
+    assert scripts.get_revision(HEAD).down_revision == "0007_admin_credentials"
+
     # Migration 0007 must come after 0006.
-    assert scripts.get_revision(HEAD).down_revision == "0006_credential_revoked_at"
+    assert (
+        scripts.get_revision("0007_admin_credentials").down_revision
+        == "0006_credential_revoked_at"
+    )
 
     # Migration 0006 must come after 0005.
     assert (

@@ -5,4 +5,6 @@ __pycache__/
 *.pyc
 .DS_Store
 /local-data/
+# Built policy bundle (python3 -m app.policy_bundle build)
+/dist/
 .vscode/

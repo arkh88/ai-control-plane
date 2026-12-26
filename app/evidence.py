@@ -26,6 +26,7 @@ class EvidenceRecord:
     occurred_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     policy_ref: str = "aicp.authz.decision"
     policy_version: str = "not_reported"
+    policy_revision: str = "not_reported"
 
 
 class AsyncEvidenceWriter(Protocol):

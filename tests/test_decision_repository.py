@@ -99,6 +99,7 @@ def test_decisions_schema_is_minimal(database, schema):
         "reason",
         "policy_ref",
         "policy_version",
+        "policy_revision",
         "control_ids",
     } == columns
 

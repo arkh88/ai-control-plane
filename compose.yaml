@@ -23,6 +23,12 @@ services:
       MOCK_PROVIDER_URL: "http://mock-provider:8001"
       OPA_URL: "http://opa:8181"
 
+    # AICP_EXPECTED_POLICY_REVISION, written by the bundle build:
+    #   python3 -m app.policy_bundle build
+    env_file:
+      - path: ${AICP_POLICY_BUNDLE_DIR:-./dist}/policy.env
+        required: true
+
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -118,13 +124,13 @@ services:
       # Only the read endpoints in opa/system_authz.rego are allowed;
       # runtime writes to policy or data are refused (threat T3).
       - --authorization=basic
-      # Policy and its data (policies/data.json) are loaded together.
-      - /policies
-      - /opa-system
+      # One reviewed bundle: policy, data.json and the API access policy,
+      # with its content digest in the manifest (app/policy_bundle.py).
+      - --bundle
+      - /bundle/policy-bundle.tar.gz
 
     volumes:
-      - ./policies:/policies:ro
-      - ./opa:/opa-system:ro
+      - ${AICP_POLICY_BUNDLE_DIR:-./dist}:/bundle:ro
 
     expose:
       - "8181"

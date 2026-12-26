@@ -241,6 +241,11 @@ class GovernanceDecision(Base):
         String(64),
         nullable=False,
     )
+    # Bundle revision that decided ("sha256:..."); NULL for rows before P11.
+    policy_revision: Mapped[str | None] = mapped_column(
+        String(71),
+        nullable=True,
+    )
     control_ids: Mapped[list[str]] = mapped_column(
         JSON,
         nullable=False,

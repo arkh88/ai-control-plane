@@ -150,7 +150,7 @@ These are **internal project IDs**, not certified mappings to NIST, ISO, or any 
 
 - `gateway` — built from the local Python application, exposed to the host on `127.0.0.1:8000` for development.
 - `mock-provider` — deterministic development provider, reachable within Compose around port `8001`.
-- `opa` — OPA 1.21.4, internal port `8181`, loaded with `policies/model_access.rego`, *not* published to the public host interface in normal Compose.
+- `opa` — OPA 1.21.4, internal port `8181`, loaded with one bundle (`dist/policy-bundle.tar.gz`, built by `python3 -m app.policy_bundle build` from `policies/` and `opa/system_authz.rego`), *not* published to the public host interface in normal Compose. The gateway trusts only decisions carrying `AICP_EXPECTED_POLICY_REVISION` (ADR-018).
 
 **Configuration keys previously used:**
 

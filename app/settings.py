@@ -12,6 +12,12 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(extra="ignore", frozen=True)
 
+    # Content digest of the reviewed policy bundle (python3 -m app.policy_bundle).
+    # OPA must report exactly this revision, at readiness and in every decision.
+    expected_policy_revision: str = Field(
+        validation_alias="AICP_EXPECTED_POLICY_REVISION",
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
     opa_url: str = Field(
         default="http://opa:8181",
         validation_alias="OPA_URL",

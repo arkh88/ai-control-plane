@@ -33,6 +33,7 @@
 | ADR-015 | API keys live in the database: `aicp_<credential_id>_<secret>`, digest only, identity from the row | Implemented (P8) | Revoke, rotate and list commands (P9); admin authentication (P10) |
 | ADR-016 | Operator CLI for the key lifecycle; `migrate` seeds applications and models from `data.json` | Implemented (P9) | Admin authentication (P10); credential ID in evidence (P13) |
 | ADR-017 | Administrator keys are a separate credential type with `auditor` and `admin` roles | Implemented (P10) | Admin decision lookup and export (P18); admin actions as evidence (P13) |
+| ADR-018 | OPA serves one content-addressed bundle; the gateway trusts only the expected revision | Implemented (P11) | Bundle signing and a bundle server (v0.2); review requirement once there is a second maintainer |
 
 ---
 
@@ -561,3 +562,54 @@ must not be reachable with the application keys every client holds.
 - No TLS (T11). Admin keys travel in cleartext off localhost until P23.
 - Admin actions go to logs, not to the evidence table (P13).
 - No rate limit on admin authentication attempts (P12).
+
+## ADR-018 — Content-Addressed Policy Bundle With an Expected Revision
+
+**Status:** Implemented (P11)
+**Date:** 2026-12-26
+
+### Context
+
+Until P11, OPA loaded whatever files were mounted from `policies/` and `opa/`. The
+gateway accepted any decision with a valid shape, and `policy_version` was optional.
+Threat T4: a policy or `data.json` change that skipped review, or an OPA serving stale
+files, would make decisions the gateway trusted, and evidence could not say which policy
+decided.
+
+### Decision
+
+- `app/policy_bundle.py` builds **one bundle** from exactly `policies/data.json`,
+  `policies/model_access.rego` and `opa/system_authz.rego`. Its **revision** is
+  `sha256:` plus a digest over each file's path and SHA-256, so any byte change in any
+  file changes it. The revision goes into the bundle `.manifest`; OPA loads the bundle
+  with `--bundle`, and the policy reports it as `policy_revision` in every decision.
+- The gateway requires `AICP_EXPECTED_POLICY_REVISION` (startup fails without a valid
+  `sha256:<64 hex>`) and checks it three times:
+  1. **Startup:** the gateway image's own copy of the three files must have that revision,
+     so its route table and OPA's data cannot drift apart.
+  2. **Readiness:** OPA must serve that revision, otherwise `/health/ready` returns 503.
+  3. **Every decision:** `policy_version` and `policy_revision` are required and the
+     revision must match, otherwise 503 and an `error` evidence row that records the
+     revision that actually answered.
+- Migration 0008 adds `decisions.policy_revision` (nullable only for rows before P11).
+- CI builds the bundle, uploads it as the `policy-bundle` artifact and writes the revision
+  to the run summary. Compose reads the bundle and `dist/policy.env` from `dist/`.
+
+### Alternatives considered
+
+- **OPA bundle signing (`opa build --signing-key`):** proves who built a bundle, but
+  needs key management and a verification key in OPA. The expected revision already
+  pins *which* content is trusted; signing is deferred to v0.2 with a bundle server.
+- **Checking only at readiness:** a bundle swapped after the check would still be
+  trusted. The per-decision check costs one string comparison.
+- **The gateway computes the expected revision from its own files only:** simpler, but
+  then nothing outside the image says which policy is approved. The expected value is
+  configuration, so a deployment states it explicitly.
+
+### Limitations
+
+- The revision identifies content; it does not prove review. On a solo project, the
+  required CI checks are the review (T4 stays Partial until a second maintainer).
+- `AICP_EXPECTED_POLICY_REVISION` is itself configuration: whoever controls the
+  deployment controls which bundle is trusted (same trust anchor as the container).
+- OPA reloads the bundle only on restart; there is no bundle server or polling yet.

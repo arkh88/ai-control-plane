@@ -1,8 +1,8 @@
 """A real OPA server for gateway tests, started on first use.
 
-The server loads the same `policies/` directory as Docker Compose
-(model_access.rego plus data.json), so tests exercise the real policy
-instead of a Python copy of it.
+The server loads the same bundle as Docker Compose, built by
+`app.policy_bundle` from policies/ and opa/system_authz.rego, so tests
+exercise the real policy, its revision check, and the OPA API access policy.
 
 Where the OPA binary comes from:
 - AICP_TEST_OPA_URL: use an OPA server that is already running.
@@ -14,17 +14,16 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
 import httpx
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-POLICIES_DIR = ROOT / "policies"
-# OPA API access policy, as in Compose: the gateway must work with it.
-SYSTEM_AUTHZ_DIR = ROOT / "opa"
-READY_PATH = "/v1/data/aicp/authz/policy_version"
+from app.policy_bundle import BUNDLE_NAME, build_bundle
+
+READY_PATH = "/v1/data/aicp/authz/policy_revision"
 
 
 def _free_port() -> int:
@@ -37,6 +36,7 @@ class OPAServer:
     def __init__(self) -> None:
         self._url = os.getenv("AICP_TEST_OPA_URL")
         self._process: subprocess.Popen | None = None
+        self._bundle_dir: tempfile.TemporaryDirectory | None = None
 
     @property
     def url(self) -> str:
@@ -55,6 +55,10 @@ class OPAServer:
                 "AICP_TEST_OPA_URL at a running OPA server."
             )
 
+        self._bundle_dir = tempfile.TemporaryDirectory()
+        bundle_dir = Path(self._bundle_dir.name)
+        build_bundle(bundle_dir, opa=binary)
+
         url = f"http://127.0.0.1:{_free_port()}"
         self._process = subprocess.Popen(
             [
@@ -64,8 +68,8 @@ class OPAServer:
                 f"--addr={url.removeprefix('http://')}",
                 "--log-level=error",
                 "--authorization=basic",
-                str(POLICIES_DIR),
-                str(SYSTEM_AUTHZ_DIR),
+                "--bundle",
+                str(bundle_dir / BUNDLE_NAME),
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -101,3 +105,7 @@ class OPAServer:
                 self._process.kill()
 
         self._process = None
+
+        if self._bundle_dir is not None:
+            self._bundle_dir.cleanup()
+            self._bundle_dir = None

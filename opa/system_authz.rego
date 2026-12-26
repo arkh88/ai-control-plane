@@ -15,10 +15,15 @@ allow if {
     input.path == ["v1", "data", "aicp", "authz", "decision"]
 }
 
-# Gateway readiness: is our policy loaded?
+# Gateway readiness: is our policy loaded, and which revision is it?
 allow if {
     input.method == "GET"
     input.path == ["v1", "data", "aicp", "authz", "policy_version"]
+}
+
+allow if {
+    input.method == "GET"
+    input.path == ["v1", "data", "aicp", "authz", "policy_revision"]
 }
 
 # Smoke test: compare the data OPA serves with the gateway's copy.

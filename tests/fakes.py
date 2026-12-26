@@ -13,6 +13,17 @@ from app.credentials import (
 )
 from app.evidence import EvidenceRecord, EvidenceStoreError
 from app.governance_controls import controls_for_reason
+from app.policy_bundle import compute_revision
+
+# The revision of the real policy files: tests configure the gateway to
+# expect it, and the test OPA serves a bundle built from the same files.
+TEST_POLICY_REVISION = compute_revision()
+
+# Add to every hand-written OPA decision: {"allow": ..., "reason": ..., **POLICY_META}
+POLICY_META = {
+    "policy_version": "model-access/v1",
+    "policy_revision": TEST_POLICY_REVISION,
+}
 
 
 class InMemoryEvidenceWriter:

@@ -4,6 +4,7 @@ import asyncio
 
 import httpx
 import pytest
+from fakes import TEST_POLICY_REVISION
 from fastapi.testclient import TestClient
 
 from app.governance_controls import controls_for_reason
@@ -45,6 +46,7 @@ def test_gateway_persists_reported_opa_version(evidence, monkeypatch):
                     "allow": True,
                     "reason": "ALLOW",
                     "policy_version": "model-access/v1",
+                    "policy_revision": TEST_POLICY_REVISION,
                 }
             },
         )
@@ -92,6 +94,7 @@ def test_unexpected_policy_version_is_rejected():
                         "allow": True,
                         "reason": "ALLOW",
                         "policy_version": "model-access/v999",
+                        "policy_revision": TEST_POLICY_REVISION,
                     }
                 },
             )
@@ -104,6 +107,7 @@ def test_unexpected_policy_version_is_rejected():
                 client=opa,
                 application_id="demo-app",
                 model_id="local-small",
+                expected_revision=TEST_POLICY_REVISION,
             )
 
     with pytest.raises(

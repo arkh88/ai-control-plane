@@ -47,6 +47,22 @@ jobs:
       - name: Test OPA policies
         run: opa test --fail-on-empty -v policies opa policy_tests
 
+      # The reviewed bundle: what OPA must serve, and its revision, which
+      # deployments set as AICP_EXPECTED_POLICY_REVISION (app/policy_bundle.py).
+      - name: Build policy bundle
+        run: |
+          python -m app.policy_bundle build --output dist
+          echo "Policy bundle revision: \`$(python -m app.policy_bundle revision)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload policy bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: policy-bundle
+          path: |
+            dist/policy-bundle.tar.gz
+            dist/policy.env
+          if-no-files-found: error
+
   postgres-schema:
     name: PostgreSQL migration verification
     runs-on: ubuntu-latest
@@ -101,6 +117,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Install pinned OPA (builds the policy bundle)
+        run: sudo scripts/install_opa.sh
 
       - name: Start the full stack and verify governed behavior
         run: scripts/compose_smoke_test.sh

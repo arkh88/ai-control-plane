@@ -15,5 +15,6 @@ tests/
 docs/
 policies/
 !policies/data.json
+!policies/model_access.rego
 README.md
 pytest.ini
