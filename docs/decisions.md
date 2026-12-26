@@ -31,6 +31,7 @@
 | ADR-013 | `policies/data.json` is the single source of truth for model access; tests use real OPA | Implemented (P6) | Signed OPA bundles (P11); database-backed applications (P8) |
 | ADR-014 | OPA's REST API is read-only: only the gateway's endpoints are allowed | Implemented (P7) | Bundle signing (P11) |
 | ADR-015 | API keys live in the database: `aicp_<credential_id>_<secret>`, digest only, identity from the row | Implemented (P8) | Revoke, rotate and list commands (P9); admin authentication (P10) |
+| ADR-016 | Operator CLI for the key lifecycle; `migrate` seeds applications and models from `data.json` | Implemented (P9) | Admin authentication (P10); credential ID in evidence (P13) |
 
 ---
 
@@ -470,3 +471,45 @@ since Day 25 but were never read.
 - There is no rate limit on failed attempts (P12). The 256-bit secret makes guessing
   impractical, but failed lookups still reach the database.
 - Evidence records the application, not the credential ID (P13).
+
+---
+
+## ADR-016 — Operator Commands for the Key Lifecycle
+
+**Recorded:** 2026-12-26
+**Status:** Implemented (P9 / Day 39)
+
+### Context
+
+P8 stored keys in the database but offered only `issue-key`. Revoking a leaked key meant
+writing SQL by hand. There was no rotation and no way to see which keys exist. The
+`applications` and `models` tables were filled only as a side effect of `issue-key`, so they
+could drift from `policies/data.json`, the source of truth since ADR-013.
+
+### Decision
+
+- `python -m app.cli` adds `rotate-key`, `revoke-key`, `list-keys`,
+  `deactivate-application`, `activate-application` and `seed`.
+- **Revocation** sets `is_active = false` and records `revoked_at` (migration
+  `0006_credential_revoked_at`). It is idempotent and keeps the first revocation time.
+  The gateway checks on every request, so it takes effect immediately.
+- **Rotation** issues the new key and retires the old one **in one transaction**. With
+  `--grace-hours 0` (the default) the old key is revoked at once. Otherwise its expiry is
+  moved to the end of the grace period, never later than an expiry it already had.
+  Rotation refuses keys that are revoked, expired or belong to an inactive application,
+  because rotating cannot be a way to revive them.
+- **`list-keys`** shows the status, never the secret or the digest.
+- **`deactivate-application`** is the incident switch: every key of that application gets
+  401, while evidence and keys are kept.
+- **`seed`** runs in the `migrate` service after `alembic upgrade head`. It adds missing
+  applications and models and deactivates rows that are no longer in `data.json`, so
+  removing an application from `data.json` also turns its keys off at authentication. It
+  never deletes rows, and it never reactivates an application an operator deactivated.
+- Output contract: a new key alone on stdout; messages on stderr; exit `2` for a refusal.
+
+### Limitations
+
+- The commands trust whoever can run them. Anyone with shell access to the gateway
+  container is an administrator (threat boundary B4). Administrator authentication is
+  planned for P10.
+- Evidence records the application, not which credential made the request (P13).

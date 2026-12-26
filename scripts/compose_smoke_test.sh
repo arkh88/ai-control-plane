@@ -58,7 +58,8 @@ chat() { # chat <api-key> <model>  -> prints HTTP status
 
 sql() { compose exec -T postgres psql -U aicp -d aicp -tAc "$1"; }
 
-issue_key() { compose exec -T gateway python -m app.cli issue-key "$@" 2>/dev/null; }
+cli() { compose exec -T gateway python -m app.cli "$@" 2>/dev/null; }
+issue_key() { cli issue-key "$@"; }
 credential_id() { cut -d_ -f2 <<<"$1"; }
 
 exit_code() { docker inspect -f '{{.State.ExitCode}}' "$(compose ps -aq "$1")"; }
@@ -88,7 +89,9 @@ compose up -d --no-build --quiet-pull >/dev/null 2>&1 || true
 
 if wait_for_gateway; then pass "gateway is live"; else fail "gateway did not become live"; exit 1; fi
 expect "migrate service exit code" 0 "$(exit_code migrate)"
-expect "schema at latest revision" "0005_credential_expiry" "$(sql 'SELECT version_num FROM alembic_version;')"
+expect "migrate seeds applications from data.json" 3 "$(sql 'SELECT COUNT(*) FROM applications WHERE is_active;')"
+expect "migrate seeds models from data.json" 2 "$(sql 'SELECT COUNT(*) FROM models WHERE is_active;')"
+expect "schema at latest revision" "0006_credential_revoked_at" "$(sql 'SELECT version_num FROM alembic_version;')"
 expect "readiness with all dependencies up" 200 "$(ready_status)"
 # The gateway's route table and OPA must use the same policies/data.json.
 data_match=$(compose exec -T gateway python -c '
@@ -135,16 +138,27 @@ expect "deny evidence (not registered)" 1 "$(sql "SELECT COUNT(*) FROM decisions
 expect "policy version recorded" 3 "$(sql "SELECT COUNT(*) FROM decisions WHERE policy_version='model-access/v1';")"
 expect "identity recorded from the key" 3 "$(sql "SELECT COUNT(*) FROM decisions WHERE application_id='demo-app';")"
 
-echo "== 5. Each key is its own application; revocation and expiry =="
+echo "== 5. Operator commands: rotate, revoke, expire, deactivate =="
 expect "finance-assistant key reaches restricted model" 200 "$(chat "$FINANCE_KEY" restricted-small)"
 expect "finance-assistant evidence" 1 "$(sql "SELECT COUNT(*) FROM decisions WHERE application_id='finance-assistant' AND outcome='allow';")"
-sql "UPDATE api_credentials SET is_active=false WHERE credential_id='$(credential_id "$FINANCE_KEY")';" >/dev/null
-expect "revoked key returns 401 on the next request" 401 "$(chat "$FINANCE_KEY" restricted-small)"
+ROTATED_KEY="$(cli rotate-key "$(credential_id "$FINANCE_KEY")" || true)"
+expect "old key returns 401 after rotate-key" 401 "$(chat "$FINANCE_KEY" restricted-small)"
+expect "rotated key returns 200" 200 "$(chat "$ROTATED_KEY" restricted-small)"
+cli revoke-key "$(credential_id "$ROTATED_KEY")" >/dev/null || true
+expect "revoked key returns 401 on the next request" 401 "$(chat "$ROTATED_KEY" restricted-small)"
+expect "revocation time recorded" 2 "$(sql "SELECT COUNT(*) FROM api_credentials WHERE application_id='finance-assistant' AND NOT is_active AND revoked_at IS NOT NULL;")"
+listing="$(cli list-keys --application finance-assistant || true)"
+expect "list-keys shows both finance keys revoked" 2 "$(grep -c $'\trevoked\t' <<<"$listing" || true)"
+expect "list-keys never prints secrets or digests" 0 "$(grep -c 'aicp_\|[0-9a-f]\{64\}' <<<"$listing" || true)"
 EXPIRING_KEY="$(issue_key demo-app --expires-in-days 1 || true)"
 expect "key before expiry returns 200" 200 "$(chat "$EXPIRING_KEY" local-small)"
 sql "UPDATE api_credentials SET expires_at=now() - interval '1 second' WHERE credential_id='$(credential_id "$EXPIRING_KEY")';" >/dev/null
 expect "expired key returns 401" 401 "$(chat "$EXPIRING_KEY" local-small)"
 expect "other demo-app key unaffected" 200 "$(chat "$API_KEY" local-small)"
+cli deactivate-application demo-app >/dev/null || true
+expect "deactivated application's key returns 401" 401 "$(chat "$API_KEY" local-small)"
+cli activate-application demo-app >/dev/null || true
+expect "reactivated application's key returns 200" 200 "$(chat "$API_KEY" local-small)"
 
 echo "== 6. Database outage fails closed, then recovers =="
 compose stop postgres >/dev/null 2>&1

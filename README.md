@@ -149,12 +149,32 @@ Keys have the form `aicp_<credential_id>_<secret>`:
   cannot change it.
 - A key works only while the key and its application are active and the key has not expired.
 
-Each application can hold several keys, which allows overlapping rotation. Commands to
-revoke, rotate and list keys arrive in P9. Until then, revoke a key in SQL:
+Each application can hold several keys, so you can rotate without downtime.
+
+### Operator commands
+
+Run them in the gateway container. A new key is printed once, alone on standard output;
+messages go to standard error. Exit code `2` means the command was refused.
 
 ```bash
-docker compose exec postgres psql -U aicp -d aicp -c \
-  "UPDATE api_credentials SET is_active = false WHERE credential_id = '<credential id>';"
+docker compose exec -T gateway python -m app.cli <command>
+```
+
+| Command | Effect |
+| --- | --- |
+| `issue-key <app> [--expires-in-days N]` | New key for an application listed in `policies/data.json` |
+| `rotate-key <credential_id> [--grace-hours N] [--expires-in-days N]` | New key for the same application. The old key is revoked now, or after `N` hours (at most 720) |
+| `revoke-key <credential_id>` | The key returns 401 from the next request. The revocation time is recorded |
+| `list-keys [--application <app>]` | ID, application, status (`active`, `revoked`, `expired`, `application-inactive`), created, expires. Never secrets or digests |
+| `deactivate-application <app>` | Every key of that application returns 401 (incident switch) |
+| `activate-application <app>` | Undo `deactivate-application` |
+| `seed` | Make the `applications` and `models` tables match `policies/data.json`. Runs automatically in the `migrate` service. Adds missing rows and deactivates removed ones; never deletes |
+
+**Rotation without downtime:**
+
+```bash
+NEW_KEY=$(docker compose exec -T gateway python -m app.cli rotate-key <credential_id> --grace-hours 24)
+# Move clients to $NEW_KEY within 24 hours; the old key then stops working.
 ```
 
 ## Configuration
