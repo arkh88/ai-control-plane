@@ -1,13 +1,13 @@
-**Current checkpoint:** P9 (Day 39) complete; P10 (Day 40) next — see [production-30-day-plan.md](production-30-day-plan.md).
+**Current checkpoint:** P10 (Day 40) complete; P11 (Day 41) next — see [production-30-day-plan.md](production-30-day-plan.md).
 
 | Metric | Value |
 | --- | --- |
-| Development sessions completed | 39 / 60 |
-| Remaining sessions | 21 |
-| Standard Python tests | 236 passing (real OPA; in-memory fakes, plus SQLite end-to-end key lifecycle) |
-| PostgreSQL integration tests | 12 passing |
+| Development sessions completed | 40 / 60 |
+| Remaining sessions | 20 |
+| Standard Python tests | 271 passing (real OPA; in-memory fakes, plus SQLite end-to-end key lifecycle and admin API) |
+| PostgreSQL integration tests | 13 passing |
 | Rego tests | 20 passing (model access 14, OPA API access 6) |
-| Alembic revision | 0006_credential_revoked_at |
+| Alembic revision | 0007_admin_credentials |
 | Active runtime evidence backend | Native async PostgreSQL only (SQLite code removed, P5) |
 | Historical SQLite evidence | Discarded — development data only (ADR-012) |
 | Allow request | HTTP 200; committed PostgreSQL evidence |
@@ -15,14 +15,15 @@
 | PostgreSQL outage | HTTP 503; zero provider calls |
 | PostgreSQL recovery | HTTP 200; evidence committed |
 | SQLite evidence code | Removed from app and gateway tests (P5) |
-| Architecture decisions | ADR-009 to ADR-016 |
+| Architecture decisions | ADR-009 to ADR-017 |
 | Fresh `docker compose up` | migrate exits 0; allow 200, deny 403, unknown model 404, bad key 401 |
-| Compose smoke test | 43 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
+| Compose smoke test | 55 checks in CI on every PR (`scripts/compose_smoke_test.sh`) |
 | Authentication | Database-backed keys `aicp_<id>_<secret>`; revocation and expiry per request (ADR-015) |
 | Key lifecycle | `python -m app.cli` issue, rotate, revoke, list, deactivate; `migrate` seeds from data.json (ADR-016) |
+| Administration | Separate `aicpadm_` keys, roles `auditor`/`admin`, `/admin/v1` API (ADR-017) |
 | Threat model | v1 in `docs/threat-model.md`: 14 threats; 3 release blockers open (T5, T9, T11) |
 | Model-access data | Single source: `policies/data.json` (ADR-013) |
-| Next session | P10 (Day 40): administrator authentication |
+| Next session | P11 (Day 41): OPA bundle with a checked digest |
 
 ## Completed milestones
 
@@ -51,6 +52,7 @@
 | 37 (P7) | Threat model v1; OPA REST API made read-only (T3 fixed); whitespace check in CI | Rego 20/20; smoke 23/23; write attack proven before and blocked after |
 | 38 (P8) | Database-backed API keys; `issue-key` command; migration 0005; env key removed | 210 tests; PostgreSQL 11/11; smoke 34/34 (first reported as 35); revoked and expired keys return 401 |
 | 39 (P9) | Operator commands: rotate, revoke, list, deactivate, seed; migration 0006; migrate seeds from data.json | 236 tests; PostgreSQL 12/12; smoke 43/43; revoke via CLI gives 401 on the next request |
+| 40 (P10) | Administrator keys and roles; `/admin/v1` whoami, list, revoke; migration 0007 | 271 tests; PostgreSQL 13/13; smoke 55/55; application keys get 401 on admin routes |
 ## Confirmed functional design from reported work
 
 - HTTP API uses FastAPI and Pydantic, including `/health/live` and `POST /v1/chat/completions`.
@@ -340,6 +342,25 @@ Verified: 5 tests fail if revoke-key stops setting is_active = false.
 Correction: P8 smoke count was 34, not 35.
 Open: commands trust anyone with container access (P10); no rate limit (P12).
 Next task: P10 — administrator authentication.
+```
+
+### Day 40 / P10 handoff
+
+```text
+Date: 2026-12-26
+Day: 40 (P10)
+Goal: Administrator authentication: separate credential type and role.
+Implemented: app/admin_auth.py (aicpadm_ keys, DatabaseAdminCredentialStore, require_role);
+             app/admin_api.py (/admin/v1 whoami, credentials list, revoke; reuses app.cli
+             functions via run_sync); CLI issue-/revoke-/list-admin-keys;
+             migration 0007_admin_credentials (role CHECK constraint).
+Tests: tests/test_admin.py (35): application keys 401 on every admin route, admin keys 401 for
+       inference, relabelled key 401, roles (auditor 403 on revoke), revoked/expired/forged
+       admin keys 401, lookup failure 503, CLI; PostgreSQL round trip incl. role constraint.
+Tests passing: 271 passed, 1 skipped; PostgreSQL 13/13; Rego 20/20; smoke 55/55.
+Verified: removing the role check fails test_auditor_cannot_revoke.
+Open: no TLS (P23); admin actions logged, not evidence (P13); no rate limit (P12).
+Next task: P11 — OPA bundle built in CI, digest checked at readiness and per decision.
 ```
 
 ## Weekly review checklist

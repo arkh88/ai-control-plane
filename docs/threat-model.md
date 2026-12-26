@@ -50,7 +50,7 @@ Status: **Mitigated** (control in place and tested) · **Partial** · **Open** (
 
 | ID | Threat (boundary) | Current control and evidence | Status | Next |
 | --- | --- | --- | --- | --- |
-| T1 | Stolen or guessed API key (B1) | Per-application keys in the database (P8): 256-bit secret, SHA-256 digest only, lookup by credential ID, `hmac.compare_digest`; revocation and expiry checked on every request; one 401 for every failure | Partial: revoke, rotate and per-application kill switch are commands (P9); no rate limit on guessing (P12); anyone with container access can run the commands (B4, admin authentication P10) | P10, P12 |
+| T1 | Stolen or guessed API key (B1) | Per-application keys in the database (P8): 256-bit secret, SHA-256 digest only, lookup by credential ID, `hmac.compare_digest`; revocation and expiry checked on every request; one 401 for every failure | Partial: no rate limit on guessing (P12). Lifecycle via CLI (P9) and admin API (P10) | P12 |
 | T2 | App claims another identity via headers or body (B1) | Identity derived from the key only; `test_spoofed_identity_header_is_ignored`, `test_spoofed_identity_cannot_access_restricted_model` | Mitigated | — |
 | T3 | Rewrite OPA policy or data at runtime via its REST API (B2) | **Fixed in P7:** `opa/system_authz.rego` (`--authorization=basic`) allows only the decision, policy-version, data-read and health endpoints; writes get 401; Rego tests plus smoke check `OPA refuses runtime data writes` | Mitigated | Bundles P11 |
 | T4 | Malicious policy or `data.json` change (B3) | PR plus required CI; strict data schema; contract tests; ADR-013 | Partial: no review requirement (solo); OPA serves the mounted file, not a signed artifact | P11 |
@@ -64,6 +64,7 @@ Status: **Mitigated** (control in place and tested) · **Partial** · **Open** (
 | T12 | Vulnerable or tampered dependency or image (B3) | Pinned Python deps, `pip-audit --strict`, Dependabot, OPA binary SHA-256-checked | Partial: images and Actions pinned by tag, not digest | P24 |
 | T13 | Misconfiguration silently weakens controls | Startup validation (P4); invalid `data.json` stops startup (P6); readiness checks | Mitigated | — |
 | T14 | Database or OPA outage used to force "allow" | Every failure path returns 503 and skips the provider; tested | Mitigated | — |
+| T15 | Application key used for administration, or an admin key for inference (B1) | Separate credential type (`aicpadm_` prefix, own table, own parser); roles `auditor` and `admin`; 401 and 403 tested both ways, including a relabelled key (P10) | Partial: no TLS (T11); admin actions are logged, not yet stored as evidence; the CLI trusts container access (B4) | P13, P23 |
 
 ## 5. Out of scope for v1
 

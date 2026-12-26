@@ -32,6 +32,7 @@
 | ADR-014 | OPA's REST API is read-only: only the gateway's endpoints are allowed | Implemented (P7) | Bundle signing (P11) |
 | ADR-015 | API keys live in the database: `aicp_<credential_id>_<secret>`, digest only, identity from the row | Implemented (P8) | Revoke, rotate and list commands (P9); admin authentication (P10) |
 | ADR-016 | Operator CLI for the key lifecycle; `migrate` seeds applications and models from `data.json` | Implemented (P9) | Admin authentication (P10); credential ID in evidence (P13) |
+| ADR-017 | Administrator keys are a separate credential type with `auditor` and `admin` roles | Implemented (P10) | Admin decision lookup and export (P18); admin actions as evidence (P13) |
 
 ---
 
@@ -513,3 +514,50 @@ could drift from `policies/data.json`, the source of truth since ADR-013.
   container is an administrator (threat boundary B4). Administrator authentication is
   planned for P10.
 - Evidence records the application, not which credential made the request (P13).
+
+---
+
+## ADR-017 — Administrator Keys as a Separate Credential Type
+
+**Recorded:** 2026-12-26
+**Status:** Implemented (P10 / Day 40)
+
+### Context
+
+ADR-016 left administration to anyone with shell access to the gateway container. The plan
+needs HTTP admin routes: lookup and export in P18, and revocation without shell access. They
+must not be reachable with the application keys every client holds.
+
+### Decision
+
+- **A new table, `admin_credentials`** (migration `0007_admin_credentials`). It stores the
+  credential ID, holder `name`, `role`, SHA-256 digest, active flag, created, expiry and
+  revocation times. The database refuses any role other than `admin` or `auditor`.
+- **A different key prefix**, `aicpadm_<credential_id>_<secret>`. Each parser accepts only
+  its own prefix, and each one looks up only its own table. So the separation holds even if
+  a key is relabelled: an admin ID and secret presented as `aicp_...` finds no application
+  row and gets 401.
+- **Roles:**
+  - `auditor` reads (`whoami`, list credentials).
+  - `admin` can also change data (revoke).
+  - A valid key with the wrong role gets 403. Missing, invalid, revoked or expired keys get
+    401. A lookup failure gets 503.
+- **Admin routes reuse the CLI's functions** through `AsyncConnection.run_sync`, so the
+  HTTP API and the CLI can't behave differently.
+- **Every change is logged** with the administrator's name and credential ID.
+- **Bootstrap:** `issue-admin-key` exists only in the CLI. The first administrator key
+  needs container access, which stays the trust anchor (threat boundary B4). The HTTP API
+  cannot create administrator keys.
+
+### Alternatives considered
+
+- **A role column on `api_credentials`:** rejected. One table and one parser would mean a
+  single bug could turn an application key into an admin key. Separate types fail safe.
+- **OIDC or SSO for administrators:** worth it for multi-operator deployments, but
+  out of scope for a single-operator v0.1.
+
+### Limitations
+
+- No TLS (T11). Admin keys travel in cleartext off localhost until P23.
+- Admin actions go to logs, not to the evidence table (P13).
+- No rate limit on admin authentication attempts (P12).

@@ -102,6 +102,7 @@ docker compose exec postgres psql -U aicp -d aicp -c \
 | `GET /health/ready` | `200` only if PostgreSQL evidence storage and the OPA policy are usable; otherwise `503` |
 | `POST /v1/chat/completions` | OpenAI-compatible subset: text-only, non-streaming, registered model required |
 | `GET /docs` | Interactive OpenAPI documentation |
+| `/admin/v1/...` | Administrator API: needs an administrator key (see below) |
 
 Every response carries an `X-Request-ID` header. That ID is also stored in the decision record.
 
@@ -169,12 +170,40 @@ docker compose exec -T gateway python -m app.cli <command>
 | `deactivate-application <app>` | Every key of that application returns 401 (incident switch) |
 | `activate-application <app>` | Undo `deactivate-application` |
 | `seed` | Make the `applications` and `models` tables match `policies/data.json`. Runs automatically in the `migrate` service. Adds missing rows and deactivates removed ones; never deletes |
+| `issue-admin-key <name> --role admin\|auditor [--expires-in-days N]` | New administrator key (`aicpadm_...`) |
+| `revoke-admin-key <credential_id>` | The administrator key returns 401 from the next request |
+| `list-admin-keys` | ID, name, role, status, created, expires. Never secrets or digests |
 
 **Rotation without downtime:**
 
 ```bash
 NEW_KEY=$(docker compose exec -T gateway python -m app.cli rotate-key <credential_id> --grace-hours 24)
 # Move clients to $NEW_KEY within 24 hours; the old key then stops working.
+```
+
+### Administrator API
+
+Administrator keys (`aicpadm_<credential_id>_<secret>`) are a **separate credential type** in
+a separate table:
+
+- **Application keys get 401 on every admin route.**
+- **Administrator keys get 401 for inference.**
+
+The first administrator key can only be issued from inside the gateway container. That
+container access is the trust anchor.
+
+| Route | Role | Effect |
+| --- | --- | --- |
+| `GET /admin/v1/whoami` | `auditor` or `admin` | Name, role and credential ID of the presented key |
+| `GET /admin/v1/credentials[?application=<app>]` | `auditor` or `admin` | Application keys and their status; never secrets |
+| `POST /admin/v1/credentials/<credential_id>/revoke` | `admin` | Revoke an application key; logged with the administrator's name |
+
+`401` means the administrator key is missing, invalid, revoked or expired. `403` means the key
+is valid but its role is not allowed.
+
+```bash
+ADMIN_KEY=$(docker compose exec -T gateway python -m app.cli issue-admin-key "$USER" --role admin)
+curl -s http://127.0.0.1:8000/admin/v1/credentials -H "Authorization: Bearer $ADMIN_KEY"
 ```
 
 ## Configuration
